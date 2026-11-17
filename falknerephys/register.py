@@ -12,6 +12,7 @@ from scipy.spatial import distance_matrix
 from sklearn.cluster import AgglomerativeClustering
 from brainrender import Scene
 from brainrender.actors import Line, Points, Volume, Point
+from brainglobe_atlasapi import BrainGlobeAtlas
 import matplotlib
 import matplotlib.pyplot as plt
 # from allensdk.core.mouse_connectivity_cache import MouseConnectivityCache
@@ -422,3 +423,10 @@ def make_shapes(points, max_dist=250):
     shapes = np.where(dists > max_dist)[0]
     sort_pts[shapes, :] = [np.nan, np.nan]
     return sort_pts
+
+
+def allen_ccfv3_to_region(allen_coords, short_form=True):
+    atlas = BrainGlobeAtlas("allen_mouse_25um")  # also allen_mouse_10um / 50um; downloads on first use
+    region_id = atlas.structure_from_coords(allen_coords, microns=True, as_acronym=short_form)
+    return region_id
+
