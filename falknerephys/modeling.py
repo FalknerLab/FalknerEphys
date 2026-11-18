@@ -287,6 +287,7 @@ def run_reg_decoder(x_data, target_vars, model='glm', k=5, categorical=False, tr
                     model_coefs = [mc.coef_ for mc in model_list[np.argmax(test_val_list)].estimators_]
                 else:
                     model_coefs = model_list[np.argmax(test_val_list)].coef_
+            model_list = model_list[np.argmax(test_val_list)]
         case 'mean':
             best_val = np.mean(test_val_list)
             if hasattr(model_list[0], 'coef_'):
@@ -301,6 +302,7 @@ def run_reg_decoder(x_data, target_vars, model='glm', k=5, categorical=False, tr
                     model_coefs = [mc.coef_ for mc in model_list[np.argmin(test_val_list)].estimators_]
                 else:
                     model_coefs = model_list[np.argmin(test_val_list)].coef_
+            model_list = model_list[np.argmin(test_val_list)]
     return model_coefs, predict_out, best_val, model_list
 
 def run_pred_randshuf(u_data, cat_data, k=3, chk_sz=300, rand_state=42, test_ratio=0.2, model=None, num_shufs=20, categorical=False):
