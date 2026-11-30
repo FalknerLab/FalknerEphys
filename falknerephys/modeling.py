@@ -9,7 +9,7 @@ import matplotlib.pyplot as plt
 from matplotlib.colors import to_rgb
 import sklearn
 from sklearn import svm
-from sklearn.model_selection import RepeatedKFold, KFold
+from sklearn.model_selection import RepeatedKFold, KFold, StratifiedKFold
 from sklearn.base import clone
 from sklearn.decomposition import PCA
 from sklearn.linear_model import TweedieRegressor, BayesianRidge, LogisticRegression, LinearRegression
@@ -219,6 +219,12 @@ def run_reg_decoder(x_data, target_vars, model='glm', k=5, categorical=False, tr
     x_inds = np.arange(len(x_data))
     fold_inds = []
     if test_inds is None and train_inds is None:
+        if cv > 1 and stratify:
+            if shuffle:
+                skf = StratifiedKFold(n_splits=cv, shuffle=True, random_state=42)
+            else:
+                skf = StratifiedKFold(n_splits=cv, shuffle=False)
+            fold_inds = [(train_inds, test_inds) for train_inds, test_inds in skf.split(x_inds, target_vars)]
         if cv > 1:
             if shuffle:
                 kf = KFold(n_splits=cv, shuffle=True, random_state=42)
