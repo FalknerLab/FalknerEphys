@@ -224,7 +224,9 @@ def run_reg_decoder(x_data, target_vars, model='glm', k=5, categorical=False, tr
                 skf = StratifiedKFold(n_splits=cv, shuffle=True, random_state=42)
             else:
                 skf = StratifiedKFold(n_splits=cv, shuffle=False)
-            fold_inds = [(train_inds, test_inds) for train_inds, test_inds in skf.split(x_inds, target_vars)]
+            if target_vars.ndim > 1:
+                t_class = np.argmax(target_vars, axis=1)
+            fold_inds = [(train_inds, test_inds) for train_inds, test_inds in skf.split(x_inds, t_class)]
         if cv > 1:
             if shuffle:
                 kf = KFold(n_splits=cv, shuffle=True, random_state=42)
