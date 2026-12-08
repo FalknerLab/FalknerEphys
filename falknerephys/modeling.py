@@ -9,7 +9,7 @@ import matplotlib.pyplot as plt
 from matplotlib.colors import to_rgb
 import sklearn
 from sklearn import svm
-from sklearn.model_selection import RepeatedKFold, KFold, StratifiedKFold
+from sklearn.model_selection import RepeatedKFold, KFold, StratifiedKFold, StratifiedGroupKFold
 from sklearn.base import clone
 from sklearn.decomposition import PCA
 from sklearn.linear_model import TweedieRegressor, BayesianRidge, LogisticRegression, LinearRegression
@@ -124,21 +124,25 @@ def _fit_eval_fold(model_obj, x_data, target_vars, train_idx, test_idx, test_sta
 
 def run_reg_decoder(x_data, target_vars, model='glm', k=5, train_inds=None, test_inds=None,
                     stratify=False, test_stat='r2', max_iter=1000, cv=5, selection='max', n_jobs=8, shuffle=False,
-                    f1_avg='macro'):
+                    f1_avg='macro', groups=None):
 
     x_inds = np.arange(len(x_data))
     fold_inds = []
     if test_inds is None and train_inds is None:
         if cv > 1 and stratify:
-            if shuffle:
-                skf = StratifiedKFold(n_splits=cv, shuffle=True, random_state=42)
-            else:
-                skf = StratifiedKFold(n_splits=cv, shuffle=False)
             if target_vars.ndim > 1:
                 t_class = np.argmax(target_vars, axis=1)
             else:
                 t_class = target_vars
-            fold_inds = [(train_inds, test_inds) for train_inds, test_inds in skf.split(x_inds, t_class)]
+            if groups is not None:
+                sgkf = StratifiedGroupKFold(n_splits=cv, shuffle=True, random_state=42)
+                fold_inds = list(sgkf.split(x_inds, t_class, groups))
+            else:
+                if shuffle:
+                    skf = StratifiedKFold(n_splits=cv, shuffle=True, random_state=42)
+                else:
+                    skf = StratifiedKFold(n_splits=cv, shuffle=False)
+                fold_inds = [(train_inds, test_inds) for train_inds, test_inds in skf.split(x_inds, t_class)]
         elif cv > 1:
             if shuffle:
                 kf = KFold(n_splits=cv, shuffle=True, random_state=42)
