@@ -1,3 +1,4 @@
 recursive-include falknerephys/demos/wm *
 recursive-include falknerephys/resources *
+recursive-include falknerephys/io/probe_chan_maps *
 include README.md

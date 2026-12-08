@@ -3,7 +3,6 @@ import matplotlib as mpl
 import matplotlib.pyplot as plt
 from matplotlib.patches import Circle
 from matplotlib.colors import to_rgb
-from debugpy.common.log import warning
 from scipy.cluster import hierarchy
 from scipy.spatial.distance import pdist
 from sklearn.cluster import AgglomerativeClustering, KMeans
@@ -157,7 +156,7 @@ def density_3d(data_3d, bin_n=15, thresh=0, ax=None):
         bin_x, bin_y, bin_z = bin_n, bin_n, bin_n
         x_edges, y_edges, z_edges = all_edges[:]
     else:
-        warning(f'Wrong number of dimensions for desnity plot. Got {data_3d.ndim}, need 2 or 3')
+        print(f'Wrong number of dimensions for desnity plot. Got {data_3d.ndim}, need 2 or 3')
         return None
 
     filled = np.argwhere(hist_3d)

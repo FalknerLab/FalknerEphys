@@ -19,6 +19,8 @@ from joblib import Parallel, delayed
 
 from falknerephys.plotting import venn2
 
+PROBE_MAP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'io', 'probe_chan_maps')
+
 
 def run_ks4(imec_data_paths=None, npx_probe=None, probe_name=None, bad_channels=None, n_chans=None,
            batch_size=60000, num_blocks=5):
@@ -37,16 +39,16 @@ def run_ks4(imec_data_paths=None, npx_probe=None, probe_name=None, bad_channels=
     auto_chan_n = 385
     match npx_probe:
         case '3A':
-            probe = load_probe('io/probe_chan_maps/neuropixPhase3A_kilosortChanMap.mat')
+            probe = load_probe(os.path.join(PROBE_MAP_DIR, 'neuropixPhase3A_kilosortChanMap.mat'))
             auto_chan_n = 385
         case '3B1':
-            probe = load_probe('io/probe_chan_maps/neuropixPhase3B1_kilosortChanMap.mat')
+            probe = load_probe(os.path.join(PROBE_MAP_DIR, 'neuropixPhase3B1_kilosortChanMap.mat'))
             auto_chan_n = 385
         case '3B2':
-            probe = load_probe('io/probe_chan_maps/neuropixPhase3B2_kilosortChanMap.mat')
+            probe = load_probe(os.path.join(PROBE_MAP_DIR, 'neuropixPhase3B2_kilosortChanMap.mat'))
             auto_chan_n = 385
         case 'NP2':
-            probe = load_probe('io/probe_chan_maps/NP2_kilosortChanMap.mat')
+            probe = load_probe(os.path.join(PROBE_MAP_DIR, 'NP2_kilosortChanMap.mat'))
             auto_chan_n = 385
         case None:
             probe_file = askopenfilename(
