@@ -31,8 +31,8 @@ Worth carrying forward: the idea of a session/data-folder controller, and file d
 | Spike sorting | `spikesort.run_ks4` | Long-running (minutes to hours), GPU optional. Opens tk file dialogs when args are `None`. |
 | Curation | `spikesort.run_bombcell`, `compare_bombcell_manual` | Writes `bombcell/` into the Phy dir. |
 | Unit matching | `spikesort.prep_raw_unitmatch`, `run_unitmatch`, `run_deepunitmatch` | Two sessions in; long-running. |
-| Loading | `spikesort.load_phy` | Returns a unit dict of spike times in seconds, plus metadata. |
-| Alignment / rates | `get_time_win`, `resample_spikes`, `square_fr`/`gaus_fr`/`bin_spikes`, `spikes_to_timeseries`, `split_trials_from_daq` | Core concern: see CLAUDE.md "Multi-rate time alignment". |
+| Loading | `spikesort.load_phy` | `as_spiketrains=True` returns `SpikeTrains` (seconds) with unit metadata. |
+| Alignment / rates | `timeseries.Clock`/`TimeSeries`/`SpikeTrains`/`align`; `spikesort.split_trials_from_daq` (not yet migrated) | Core concern: see CLAUDE.md "Multi-rate time alignment". |
 | Modeling | `modeling.run_reg_decoder`, `run_rc_glm`, `act_embed`, `bayesian_decode`, … | CPU-heavy (joblib). |
 | Registration | `register.register_probes` and helpers | Long-running; brainrender/napari visualization is desktop-native. |
 | Raw I/O | `io/npx.py` (SpikeGLX/OneBox, IMRO → probe) | Current lab system is Neuropixels. |

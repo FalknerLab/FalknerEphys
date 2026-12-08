@@ -18,6 +18,7 @@ import falknerephys.UnitMatchPy.metric_functions as mf
 from joblib import Parallel, delayed
 
 from falknerephys.plotting import venn2
+from falknerephys.timeseries import Clock, SpikeTrains
 
 PROBE_MAP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'io', 'probe_chan_maps')
 
@@ -91,31 +92,56 @@ def find_bins_no_ks(root_dirs):
     return bins_to_run
 
 
-def load_phy(phy_path, offset_s=0, ephys_hz=30000, return_table=False, use_bombcell=False):
+def load_phy(phy_path, offset_s=0, ephys_hz=30000, return_table=False, use_bombcell=False, clock=None,
+             as_spiketrains=False):
     """
+    Load curated 'good' units from a Kilosort/Phy output folder.
+
+    Spike sample indices are converted to seconds with a :class:`~falknerephys.timeseries.Clock`:
+    ``t = (sample / ephys_hz) - offset_s`` by default. All spikes are kept, including any
+    that fall before the offset (they get negative times); window them afterwards if needed.
 
     Parameters
     ----------
     phy_path : str
-        Directory containing all Phy output files
+        Directory containing all Phy output files.
     offset_s : float, optional
-        Number of seconds to be subtracted from spike times
-    ephys_hz: int, optional
-        Recording frequency of ephys data
+        Seconds subtracted from every spike time (e.g. ephys start relative to the reference).
+    ephys_hz : float, optional
+        Recording sampling rate. Ignored if ``clock`` is given.
+    return_table : bool, optional
+        Legacy output: return ``(unit_dict, cluster_info_rows)``.
+    use_bombcell : bool, optional
+        Select good units from the ``bombcell/`` subfolder instead of manual Phy labels.
+    clock : Clock, optional
+        Full ephys clock (e.g. fitted with ``Clock.from_sync`` to correct drift).
+        Overrides ``ephys_hz`` and ``offset_s``.
+    as_spiketrains : bool, optional
+        Return a :class:`~falknerephys.timeseries.SpikeTrains` with per-unit ``info``
+        ('amp', 'depth', 'shank', 'channel') when ``cluster_info.tsv`` is present.
 
     Returns
     -------
-    A directory containing all the 'good' units where each key is the ID of the unit and the value is its spikes
-
+    SpikeTrains
+        If ``as_spiketrains``.
+    (unit_dict, cluster_info_rows)
+        If ``return_table``.
+    (unit_dict, amps, depths, shanks, chans)
+        Otherwise. ``unit_dict`` is ``{unit_id_str: spike_times_s}``; the metadata arrays
+        are aligned with its key order (None if ``cluster_info.tsv`` is missing).
     """
+    if clock is None:
+        clock = Clock(ephys_hz, t0=-offset_s)
 
-    #Load spike data from Phy folder
+    # Load spike data from Phy folder
     spks = np.load(os.path.join(phy_path, 'spike_times.npy'))
-    spk_ids = np.load(os.path.join(phy_path,  'spike_clusters.npy'))
-    good_units = np.loadtxt(os.path.join(phy_path, 'cluster_group.tsv'), delimiter='\t', skiprows=1, dtype=str)
-    clus_info = np.loadtxt(os.path.join(phy_path, 'cluster_info.tsv'), delimiter='\t', skiprows=1, dtype=str)
+    spk_ids = np.load(os.path.join(phy_path, 'spike_clusters.npy'))
+    good_units = np.loadtxt(os.path.join(phy_path, 'cluster_group.tsv'), delimiter='\t', skiprows=1, dtype=str, ndmin=2)
+    info_path = os.path.join(phy_path, 'cluster_info.tsv')
+    clus_info = None
+    if os.path.isfile(info_path):
+        clus_info = np.loadtxt(info_path, delimiter='\t', skiprows=1, dtype=str, ndmin=2)
 
-    keep_clus = []
     bc_path = os.path.join(phy_path, 'bombcell')
     if use_bombcell and os.path.exists(bc_path):
         from bombcell import load_bc_results
@@ -123,37 +149,39 @@ def load_phy(phy_path, offset_s=0, ephys_hz=30000, return_table=False, use_bombc
 
         param, quality_metrics, _ = load_bc_results(bc_path)
         unit_type, unit_type_string = get_quality_unit_type(param, quality_metrics)
-        _, phy_info = load_phy(phy_path, return_table=True)
         keep_clus = np.where(unit_type_string == 'GOOD')[0]
     else:
         if use_bombcell:
             print('Did not find the bombcell folder -> reverting to manual labels...')
-        #Only keep the ones labeled good from the tsv
-        for i in range(np.shape(good_units)[0]):
-            if good_units[i, 1] == 'good':
-                keep_clus.append(good_units[i, 0].astype(int))
+        # Only keep the ones labeled good from the tsv
+        keep_clus = good_units[good_units[:, 1] == 'good', 0].astype(int)
+    keep_clus = [int(c) for c in keep_clus]
 
-    #Make dictionary from good units
-    ephys_data = dict()
-    for c in keep_clus:
-        inds = np.where(spk_ids == c)
-        g_spks = spks[inds]
-        # compute relative spike times based on offset
-        rel_spk_ts = g_spks.squeeze().astype(int)
-        # ignore spikes before offset and convert to seconds
-        ephys_data[str(c)] = (rel_spk_ts[rel_spk_ts > 0] / ephys_hz) - offset_s
+    st = SpikeTrains.from_samples(spks, spk_ids, clock, unit_ids=keep_clus)
+    st = SpikeTrains({str(c): st[c] for c in keep_clus}, name=os.path.basename(os.path.normpath(phy_path)))
 
-    keep_info = np.isin(clus_info[:, 0].astype(int), keep_clus)
-    good_info = clus_info[keep_info, :]
+    # cluster_info rows in the same order as the units
+    good_info = None
+    if clus_info is not None:
+        row_of = {int(cid): i for i, cid in enumerate(clus_info[:, 0])}
+        good_info = clus_info[[row_of[c] for c in keep_clus], :]
 
     if return_table:
-        return ephys_data, good_info
+        return st.to_dict(), good_info
+
+    if good_info is None:
+        amps = depths = shanks = chans = None
     else:
         depths = good_info[:, 6].astype(float)
         shanks = good_info[:, 10].astype(float).astype(int)
         amps = good_info[:, 1].astype(float)
         chans = good_info[:, 5].astype(float).astype(int)
-        return ephys_data, amps, depths, shanks, chans
+
+    if as_spiketrains:
+        if good_info is not None:
+            st.info = {'amp': amps, 'depth': depths, 'shank': shanks, 'channel': chans}
+        return st
+    return st.to_dict(), amps, depths, shanks, chans
 
 
 def run_bombcell(raw_path, meta_path, phy_path, ks_version=4, do_plots=True):
@@ -522,97 +550,6 @@ def run_deepunitmatch(fold0, fold1, only_good=True, thresh=0.5, use_bombcell=Fal
         out_right_inds = right_inds - num_units_l
 
     return left_inds, out_right_inds, left_labs, right_labs, waveform[left_inds, :, :, 0], waveform[right_inds, :, :, 0]
-
-
-def get_time_win(ephys_dict, start_time=0, end_time=0):
-    """
-    Spikes in [start_time, end_time), re-referenced so start_time becomes 0.
-
-    All units share the same zero (start_time), so they stay aligned with each
-    other and with other streams windowed from the same start.
-    """
-    filt_dict = dict()
-    for k in ephys_dict.keys():
-        spikes = ephys_dict[k]
-        filt_spikes = spikes[np.logical_and(spikes >= start_time, spikes < end_time)]
-        filt_dict[k] = filt_spikes - start_time
-    return filt_dict
-
-
-def resample_spikes(spikes, in_hz, out_hz):
-    resamp_spikes = float(out_hz)*(spikes/float(in_hz))
-    resamp_spikes = np.round(resamp_spikes).astype(int)
-    return resamp_spikes
-
-
-def bin_spikes(spks, fs, bin_ms, out_len_s):
-    # time_vec, bin_out = square_fr(spikes, fs, bin_ms, length_s, as_fr=False)
-    spk_inds = np.floor(spks * fs).astype(int)
-    spks_t = np.zeros(int(np.ceil(fs*out_len_s)))
-    u_ts = np.unique(spk_inds)
-    sum_spk = [np.sum(spk_inds == i) for i in u_ts]
-    spks_t[u_ts] = sum_spk
-    bin_starts = np.floor(fs*np.arange(0, out_len_s, bin_ms/1000)).astype(int)
-    for b0, b1 in zip(bin_starts[:-1], bin_starts[1:]):
-        spks_t[b0:b1] = np.sum(spks_t[b0:b1])
-    spks_t[bin_starts[-1]:] = np.sum(spks_t[bin_starts[-1]:])
-    t = np.linspace(0, out_len_s, len(spks_t), dtype=np.float32)
-    return t, spks_t
-
-
-def square_fr(spks, fs, time_width_ms, out_len_s, as_fr=True):
-    win_samps = int(fs*(time_width_ms/1000))
-    spk_inds = np.floor(spks * fs).astype(int)
-    spks_t = np.zeros(int(np.ceil(fs*out_len_s)))
-    u_ts = np.unique(spk_inds)
-    sum_spk = [np.sum(spk_inds == i) for i in u_ts]
-    spks_t[u_ts] = sum_spk
-    kern = np.ones(win_samps)
-    if as_fr:
-        kern = kern / win_samps
-    conv_spks = np.convolve(spks_t, kern, mode='same')
-    fr = conv_spks
-    if as_fr:
-        fr = fr * fs
-    fr = fr.astype(np.float32)
-    t = np.linspace(0, out_len_s, len(fr), dtype=np.float32)
-    return t, fr
-
-
-def gaus_fr(spks, fs, time_width_ms, out_len_s):
-    win_samps = fs*(time_width_ms/1000)/2
-    spk_inds = np.floor(spks * fs).astype(int)
-    spks_t = np.zeros(int(np.ceil(fs*out_len_s)))
-    u_ts, u_cnts = np.unique(spk_inds, return_counts=True)
-    spks_t[u_ts] = u_cnts
-    sig = win_samps/3
-    x = np.linspace(-fs/2, fs/2, fs)
-    kern = np.exp(-(x / sig) ** 2 / 2)
-    kern_norm = kern / sum(kern)
-    conv_spks = np.convolve(spks_t, kern_norm, mode='same')
-    t = np.linspace(0, out_len_s, len(spks_t))
-    fr = conv_spks * fs
-    return t, fr
-
-
-def spikes_to_timeseries(unit_dict, smooth_func=square_fr, ephys_hz=30000, out_hz=40, ts_len_s=60, time_win_ms=250, save_path='', overwrite=False):
-    units = []
-    t_vec = []
-    if os.path.isfile(save_path) and not overwrite:
-        spike_dict = np.load(save_path)
-        t_vec = spike_dict['t_vec']
-        spk_data = spike_dict['spk_data']
-        unit_ids = spike_dict['unit_ids']
-    else:
-        for u in unit_dict.keys():
-            t, fr = smooth_func(unit_dict[u], out_hz, time_win_ms, ts_len_s)
-            units.append(fr)
-            t_vec = t
-        spk_data = np.array(units).T
-        unit_ids = list(unit_dict.keys())
-        if save_path is not None:
-            np.savez(save_path, spk_data=spk_data, t_vec=t_vec, smooth_func=str(smooth_func), out_hz=out_hz, time_win_ms=time_win_ms, unit_ids=unit_ids)
-    return t_vec, spk_data, unit_ids
 
 
 def split_trials_from_daq(spike_ts, daq_data, spike_len, daq_len, spike_hz=40, daq_hz=30303, do_split=False):

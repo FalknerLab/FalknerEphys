@@ -2,7 +2,7 @@ import h5py
 import matplotlib.pyplot as plt
 from matplotlib.gridspec import GridSpec
 import numpy as np
-from falknerephys.spikesort import get_time_win, bin_spikes, square_fr, gaus_fr, spikes_to_timeseries
+from falknerephys.spikesort import load_phy
 from falknerephys.io import whitematter as wm
 from falknerephys.plotting import fr_heatmap, set_labels, jitter_plot, fr_per_xy
 import os
@@ -18,14 +18,14 @@ def run_demo(path=None, f=None, example_id=41):
     daq_ax = f.add_subplot(gs[0, :2])
     wm.show_daq(daq_h5, ax=daq_ax)
 
-    daq_data, unit_dict, t, x, y, v = get_demo_data()
+    daq_data, spikes, t, x, y, v = get_demo_data(path)
 
     # Make Heatmap
     hm_hz = 1000
-    smooth_bin_ms = 200
-    _, hm = spikes_to_timeseries(unit_dict, out_hz=hm_hz, ts_len_s=60, smooth_func=gaus_fr, time_win_ms=smooth_bin_ms)
+    smooth_s = 0.2
+    hm = spikes.firing_rate(hm_hz, 0, 60, kernel='gaussian', width_s=smooth_s).data
     hm_ax = f.add_subplot(gs[1:3, :2])
-    unit_keys = np.array(list(unit_dict.keys()))
+    unit_keys = np.array(spikes.unit_ids)
     unit_labs = unit_keys.copy()
     sel_vec = (np.arange(len(unit_labs)) % 5).astype(bool)
     unit_labs[sel_vec] = ''
@@ -40,20 +40,25 @@ def run_demo(path=None, f=None, example_id=41):
 
     # Do sample unit processing plot
     ex_u = unit_keys[example_id]
-    ex_spks = unit_dict[ex_u]
+    ex_spks = spikes[ex_u]
     jit_ax = f.add_subplot(gs[0, 2:4])
     jitter_plot(ex_spks, ax=jit_ax)
     jit_ax.set_xlim(0, 60)
     jit_ax.set_title('Unit ' + ex_u + ' Spikes')
 
     # Preprocessing example plots
-    proc_funcs = [bin_spikes, square_fr, gaus_fr]
+    ex_unit = spikes.select([ex_u])
+    processed = [ex_unit.bin(1 / smooth_s, 0, 60),
+                 ex_unit.firing_rate(hm_hz, 0, 60, kernel='boxcar', width_s=smooth_s),
+                 ex_unit.firing_rate(hm_hz, 0, 60, kernel='gaussian', width_s=smooth_s)]
     method = ['binned', 'moving average', 'gaussian']
     ylabs = ['# Spikes', 'Hz', 'Hz']
-    for ind, p in enumerate(proc_funcs):
-        ts, s_spks = p(ex_spks, hm_hz, smooth_bin_ms, 60)
+    for ind, s in enumerate(processed):
         this_ax = f.add_subplot(gs[ind+1, 2:4])
-        this_ax.plot(ts, s_spks)
+        if s.units == 'count':
+            this_ax.step(s.times, s.data[:, 0], where='mid')  # bins are centered on their times
+        else:
+            this_ax.plot(s.times, s.data[:, 0])
         this_ax.set_xlim(0, 60)
         this_ax.set_title('Example unit smoothed: ' + method[ind])
         this_ax.set_ylabel(ylabs[ind])
@@ -81,15 +86,16 @@ def get_demo_data_paths(path=None):
     return daq_h5, phy_path, slp_h5
 
 
-def get_demo_data():
-    daq_h5, phy_path, slp_h5 = get_demo_data_paths()
+def get_demo_data(path=None):
+    daq_h5, phy_path, slp_h5 = get_demo_data_paths(path)
     daq_data = wm.get_daq_data(daq_h5)
-    ephys_data = wm.load_phy(phy_path)
+    # White Matter ephys is sampled at 25 kHz
+    spikes = load_phy(phy_path, ephys_hz=25000, as_spiketrains=True)
 
-    # Load ephys data for first 60s after video start
+    # Ephys for the first 60s after video start, re-referenced so video start is t=0
     wm_start, vid_start = wm.get_starts(daq_h5)
     start_t = vid_start - wm_start
-    filt_dict = get_time_win(ephys_data, start_time=start_t, end_time=start_t + 60)
+    spikes = spikes.window(start_t, start_t + 60).shift(-start_t)
 
     # Get SLEAP first 60s
     t, x, y, vel = get_sleap_data(slp_h5, (638, 518), 7.382)
@@ -98,7 +104,7 @@ def get_demo_data():
     v = vel[f60s]
     x = x[f60s]
     y = y[f60s]
-    return daq_data, filt_dict, t, x, y, v
+    return daq_data, spikes, t, x, y, v
 
 
 def xy_to_cm(xy, center_pt, px_per_cm):

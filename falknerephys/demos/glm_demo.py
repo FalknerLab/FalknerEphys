@@ -1,12 +1,23 @@
 import matplotlib.pyplot as plt
-from falknerephys.spikesort import gaus_fr, spikes_to_timeseries
+from falknerephys.timeseries import SpikeTrains
 from falknerephys.demos import wm_import_demo as wmd
 from falknerephys.modeling import run_rc_glm
 
 
-def run_demo(ephys_data=None, behavior_data=None, b_hz=40):
-    ts, fr_hm = spikes_to_timeseries(ephys_data, smooth_func=gaus_fr, time_win_ms=50, ts_len_s=int(len(behavior_data)/b_hz))
-    for u in fr_hm.T:
+def run_demo(spikes=None, behavior_data=None, b_hz=40):
+    """
+    Fit a GLM from behavior to each unit's firing rate.
+
+    Parameters
+    ----------
+    spikes : SpikeTrains
+        Spike times in seconds, on the same timebase as ``behavior_data`` (sample 0 at t=0).
+    behavior_data : np.ndarray
+        Behavior sampled at ``b_hz``.
+    """
+    fr = SpikeTrains.firing_rate(spikes, b_hz, 0, len(behavior_data) / b_hz, kernel='gaussian', width_s=0.05)
+    ts = fr.times
+    for u in fr.data.T:
         f, axs = plt.subplots(2, 1)
         y_test, pred, full_pred, r2, model = run_rc_glm(u, behavior_data)
         axs[0].plot(ts, behavior_data)
@@ -18,5 +29,5 @@ def run_demo(ephys_data=None, behavior_data=None, b_hz=40):
 
 
 if __name__ == '__main__':
-    _, unit_dict, t, x, y, v = wmd.get_demo_data()
-    run_demo(ephys_data=unit_dict, behavior_data=y)
+    _, spikes, t, x, y, v = wmd.get_demo_data()
+    run_demo(spikes=spikes, behavior_data=y)

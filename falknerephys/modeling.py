@@ -23,7 +23,7 @@ from scipy.stats import binned_statistic_dd, zscore
 from statsmodels.tsa.stattools import grangercausalitytests
 from umap import UMAP
 
-from falknerephys.spikesort import gaus_fr, spikes_to_timeseries, bin_spikes
+from falknerephys.timeseries import SpikeTrains
 
 
 def uniform_sample(cat_data, max_samps=0, method='random'):
@@ -364,7 +364,7 @@ def simulate_decomp(vec_len=52000, num_u=150, method='umap', n_comp=3, umap_nn=4
         spks = generate_spikes_from_behavior(b, noise=np.random.uniform(0.3, 0.5)) / 30
         unit_dict[str(i)] = spks
         b_num += 1
-    fr = spikes_to_timeseries(unit_dict, gaus_fr, 30, 30, vec_len / 30)[1]
+    fr = SpikeTrains(unit_dict).firing_rate(30, 0, vec_len / 30, kernel='gaussian', width_s=0.03).data
     test, umod = act_embed(fr, method=method, n_comp=n_comp, umap_nn=umap_nn, umap_mind=umap_mind)
     return test
 
@@ -465,10 +465,8 @@ def granger(fr_mat, max_lag=10, time_len=40*60):
 
 def functional_connectivity(spk_dict, ephys_hz=2500):
     fr_len_s = 60 * 10
-    out_dict = {}
-    for k, i in spk_dict.items():
-        out_dict[k] = i[i < fr_len_s]
-    fr_data = spikes_to_timeseries(out_dict, smooth_func=bin_spikes, time_win_ms=0.4, out_hz=ephys_hz, ts_len_s=fr_len_s + 1)[1]
+    # Spike counts in 1/ephys_hz bins over the first fr_len_s seconds
+    fr_data = SpikeTrains(spk_dict).bin(ephys_hz, 0, fr_len_s).data
     spk_len, n_us = np.shape(fr_data)
     cc_mat = np.nan * np.ones((n_us, n_us))
     lag_mat = np.nan * np.ones((n_us, n_us))
