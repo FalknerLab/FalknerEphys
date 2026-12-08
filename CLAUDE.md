@@ -22,7 +22,7 @@ conda activate FalknerEphys
   - `falknerephys -unitmatch ks_dir0 ks_dir1`
   - With no flags, it prints `resources/version.txt`.
 - Demos: `from falknerephys.demos import wm_import_demo; wm_import_demo.run_demo()` uses bundled data in `demos/wm/`. This is a **legacy** White Matter example. That recording system is no longer used in the lab, so don't treat it as the typical data layout (see below).
-- No tests exist. To verify changes, import the module and run the function on synthetic data. `modeling.py` has simulators (`circ_random_walk`, `generate_spikes_from_behavior`, `simulate_decomp`).
+- Tests (pytest) live in `tests/`. Coverage is only `falknerephys/timeseries.py` so far. Run with `python -m pytest tests` or a single test with `python -m pytest tests/test_timeseries.py::test_align_mixed_streams_shared_clock`. For untested modules, check changes by running them on synthetic data. `modeling.py` has simulators (`circ_random_walk`, `generate_spikes_from_behavior`, `simulate_decomp`).
 - Run Python from the `FalknerEphys` conda env (activate it, or call `<conda_root>/envs/FalknerEphys/python`). The base env lacks kilosort and other dependencies.
 
 ## Architecture
@@ -52,7 +52,7 @@ The pipeline is a set of flat modules under `falknerephys/`. Each stage hands of
    - Visualization uses brainrender.
 7. **Plotting and GUI**
    - `plotting.py` holds matplotlib helpers; `fempl_style` is the lab style.
-   - `gui.py` is an early-stage PyQt5 app.
+   - `gui.py` is an early-stage PyQt5 skeleton that is slated to be **replaced** by a browser-based (HTML + JS) UI. The library and API stay pure Python, and the web UI only calls into them. Read `docs/features/web-gui.md` before doing GUI work, and keep it updated as decisions are made.
 
 ### Multi-rate time alignment (core concern)
 
@@ -65,7 +65,17 @@ Aligning time series recorded at different sampling rates onto a common timebase
 | DAQ / sync signals | system-specific (e.g. ~30303 Hz in `split_trials_from_daq`) |
 | Legacy White Matter ephys | 25000 Hz |
 
-Current alignment pieces:
+**`falknerephys/timeseries.py` is the canonical alignment layer. New code should use it.**
+- `Clock(fs, t0)` maps sample index to seconds, `t = t0 + i/fs`. Correct drift by fitting the true rate with `Clock.from_sync` (shared TTLs) or `Clock.from_timestamps` (frame times).
+- `TimeSeries` holds regularly sampled data with time on axis 0. It supports `window`, `shift`, `sample_at` (linear/nearest/previous/mean) and `resample`. Downsampling defaults to the bin mean, to avoid aliasing.
+- `SpikeTrains` holds per-unit spike times in seconds. `from_samples(spike_times.npy, spike_clusters.npy, clock)` builds it from Kilosort/Phy output. It supports `window`, `bin` and `firing_rate`, and both return a `TimeSeries`.
+- `align({name: stream}, fs, t_start, t_end)` puts every stream on one shared grid, and `to_ms` is for plotting only.
+- Conventions:
+  - Windows are half-open, `[t_start, t_end)`.
+  - Windowing never re-zeroes time.
+  - A sample whose value summarizes an interval (a bin count or bin mean) covers `[t_i - 0.5/fs, t_i + 0.5/fs)`.
+
+Older alignment helpers in `spikesort.py` predate this module:
 - **Start offsets:** `load_phy(offset_s=...)`; `io/whitematter.import_wm_data` derives the offset from YAML start times.
 - **Windowing:** `get_time_win`.
 - **Rate conversion:** `resample_spikes`, plus the smoothing functions' `fs` argument.
