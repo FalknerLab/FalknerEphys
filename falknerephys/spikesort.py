@@ -523,13 +523,17 @@ def run_deepunitmatch(fold0, fold1, only_good=True, thresh=0.5, use_bombcell=Fal
 
 
 def get_time_win(ephys_dict, start_time=0, end_time=0):
+    """
+    Spikes in [start_time, end_time), re-referenced so start_time becomes 0.
+
+    All units share the same zero (start_time), so they stay aligned with each
+    other and with other streams windowed from the same start.
+    """
     filt_dict = dict()
     for k in ephys_dict.keys():
         spikes = ephys_dict[k]
-        filt_spikes = spikes[np.logical_and(spikes > start_time, spikes < end_time)]
-        if len(filt_spikes) > 0:
-            filt_spikes = filt_spikes - filt_spikes[0]
-        filt_dict[k] = filt_spikes
+        filt_spikes = spikes[np.logical_and(spikes >= start_time, spikes < end_time)]
+        filt_dict[k] = filt_spikes - start_time
     return filt_dict
 
 
