@@ -195,12 +195,18 @@ def run_reg_decoder(x_data, target_vars, model='glm', k=5, train_inds=None, test
         test_val_list.append(test_val)
         model_list.append(temp_model)
 
+    if target_vars.ndim > 1:
+        has_coef = hasattr(model_list[0][0], 'coef_')
+    else:
+        has_coef = hasattr(model_list[0], 'coef_')
+
     model_coefs = []
-    if hasattr(model_list[0], 'coef_'):
+    if has_coef:
         if target_vars.ndim > 1:
             model_coefs = [mc.coef_ for mc in model_list[0].estimators_]
         else:
             model_coefs = model_list[0].coef_
+
     best_val = test_val_list[0]
     match selection:
         case 'max':
