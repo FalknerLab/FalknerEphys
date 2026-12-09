@@ -196,7 +196,7 @@ def run_reg_decoder(x_data, target_vars, model='glm', k=5, train_inds=None, test
         model_list.append(temp_model)
 
     if target_vars.ndim > 1:
-        has_coef = hasattr(model_list[0][0], 'coef_')
+        has_coef = hasattr(model_list[0].estimators_[0], 'coef_')
     else:
         has_coef = hasattr(model_list[0], 'coef_')
 
