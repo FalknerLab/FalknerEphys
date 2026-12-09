@@ -1,25 +1,42 @@
-mat73
-mtscomp
-tqdm
-torch
-numpy
-nptdms
-matplotlib
-matplotloom
-scikit-learn
-scipy
+# Version ranges from docs/reviews/2026-12-09-dependency-audit.md. Python 3.12 only.
+# setup.py reads this file; blank lines and comments are skipped.
+
+# Core numerics. numpy <2.5: brainglobe-atlasapi 3.1. pandas <3: UnitMatch upstream.
+numpy>=2.3,<2.5
+scipy>=1.14,<2
+pandas>=2.3,<3
+numba>=0.61
+h5py>=3.8,<4
+matplotlib>=3.6,<4
+scikit-learn>=1.6,<2
+statsmodels>=0.14
+joblib>=1.2,<2
+tqdm>=4.64
 PyYAML
-h5py
-PyQt5
-joblib
-pandas
-statsmodels
+psutil
 tifffile
-tkfilebrowser
 networkx
-umap-learn
-kilosort[gui]
-bombcell
-morphapi
-brainreg[napari]
-brainrender
+umap-learn>=0.5.7
+
+# Raw I/O
+mat73>=0.62,<1
+mtscomp
+npTDMS
+
+# Sorting and curation. kilosort4.py and io/npx.py import kilosort at module level, so it
+# stays a core requirement until it moves to a `sort` extra (architecture.md, step 2).
+# CPU torch is enough for this env; sort in a separate CUDA env (KS4 review).
+torch>=2.1,<3
+kilosort @ git+https://github.com/MouseLand/Kilosort@0e07514
+bombcell==0.89
+
+# Registration (register.py)
+brainreg[napari]==1.0.17
+brainrender==2.2.4
+brainglobe-atlasapi>=3.1,<3.2
+opencv-python-headless
+
+# Legacy GUI and dialogs: gui.py (PyQt5) and run_ks4 (tkfilebrowser).
+# Remove both when the web GUI replaces them; napari already brings PyQt6.
+PyQt5
+tkfilebrowser

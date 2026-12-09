@@ -95,7 +95,7 @@ Structural problems visible in this graph (tracked below):
 | `io/whitematter.py` | nptdms, h5py, PyYAML |
 | `gui.py` | PyQt5, nptdms, PyYAML, matplotlib |
 
-All 24 entries in `requirements.txt` are unpinned. `matplotloom` and `morphapi` are listed but never imported; `opencv` and `brainglobe_atlasapi` are imported but not listed.
+`requirements.txt` carries the version ranges from [`reviews/2026-12-09-dependency-audit.md`](reviews/2026-12-09-dependency-audit.md) (Python 3.12, numpy `>=2.3,<2.5`, pandas `<3`, kilosort at `0e07514`, bombcell 0.89). Planned SI, pynapple and web-GUI dependencies are `setup.py` extras (`si`, `analysis`, `gui`). The heavy stacks are still core requirements until the imports are decoupled (step 2).
 
 ### 1.4 Data flow on disk (current)
 
@@ -231,7 +231,7 @@ External-engine pinning steps, from the Kilosort4, Bombcell and UnitMatch review
 | K2 | Harden `run_ks4`: refuse CPU, full explicit settings, `fs`/`n_chan_bin` from `.meta`, refuse overwrite, write `ks_provenance.json` | todo | Overlaps step 6 |
 | K3 | KS4 regression test on a GPU machine (OSF snippet + lab NP2.0 4-shank snippet), tolerances 2.5% spikes / 5% units | todo | |
 | K4 | Re-sort (or re-curate for over-splits) every session sorted with KS 4.1.5–4.1.7 | todo | |
-| B1 | Pin `bombcell==0.89` by hash; add `psutil` to `requirements.txt` | todo | |
+| B1 | Pin `bombcell==0.89` by hash; add `psutil` to `requirements.txt` | in progress | 2026-12-09: version pin and `psutil` added; hash pin still needs a lock file (`install_requires` can't carry hashes) |
 | B2 | Versioned `bombcell_params.yaml`; wrapper checks version, fails if raw extraction didn't run, reads labels by cluster ID, writes `bombcell_provenance.json` | todo | Overlaps step 1's "Bombcell units by array position" |
 | B3 | Bombcell regression test: exact labels on a fixture KS4 folder, plus synthetic edge cases | todo | Then evaluate a post-0.89 commit pin |
 | U1 | Fix shank detection; re-run 4-shank matches | fix done (patch 002), re-runs todo | Earlier 4-shank matches used shank 0's drift everywhere |
@@ -265,4 +265,5 @@ The review also lists unverified findings (in `spikesort`, `io/npx`, `io/whitema
 - 2026-12-08: File created from the code at `d8a7518` and the SpikeInterface review's migration plan.
 - 2026-12-08: Added the pynapple review's decision: `[pyn]` bridge in the target state, planned `bridge/pynapple.py` and `Epochs`, and migration steps P1–P6.
 - 2026-12-08: Added the Kilosort4, Bombcell and UnitMatch pinning reviews: pinning and provenance rules in the target state, steps K1–K4, B1–B3, U1–U5, and the UnitMatch shank-detection bug in the step 1 checklist.
+- 2026-12-09: Applied the dependency audit: pinned ranges in `requirements.txt`, Python 3.12 only, `si`/`analysis`/`gui` extras in `setup.py`; removed `matplotloom`, `morphapi`, `kilosort[gui]`; added `psutil`, `opencv-python-headless`, `brainglobe-atlasapi`.
 - 2026-12-09: Split the Kilosort interface out of `spikesort.py` into `kilosort4.py` (`run_ks4`, `find_bins_no_ks`, `PROBE_MAP_DIR`), unchanged in behavior. `spikesort` keeps deprecated lazy aliases; `cli` and `io/npx` import `kilosort4` lazily; tkfilebrowser is imported only on the dialog paths. Step 2 now in progress.

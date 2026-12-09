@@ -13,8 +13,9 @@ conda env create --file environment.yml   # creates env "FalknerEphys", installs
 conda activate FalknerEphys
 ```
 
-- Python must be `<3.13` (setup.py). Dependencies come from `requirements.txt`, which setup.py reads directly. Add new dependencies there.
-- For GPU Kilosort, replace torch: `pip uninstall torch` then `pip3 install torch --index-url https://download.pytorch.org/whl/cu118`.
+- Python must be 3.12 (setup.py `>=3.12,<3.13`). Dependencies come from `requirements.txt`, which setup.py reads directly (comment lines skipped). Add new dependencies there, inside the ranges in `docs/reviews/2026-12-09-dependency-audit.md`: notably numpy `<2.5` (brainglobe-atlasapi 3.1) and pandas `<3` (UnitMatch upstream). Planned integrations are extras: `pip install -e .[si]`, `[analysis]` (pynapple), `[gui]`, `[all]`.
+- `environment.yml` sets `PYTHONUTF8=1` (Bombcell 0.89 crashes on import under cp1252 when output is piped) and `QT_API=pyqt6`.
+- For GPU Kilosort, use a separate env and install CUDA torch from the matching index: `pip install torch==2.14.1 --index-url https://download.pytorch.org/whl/cu126` (or cu130; torch 2.15.0 exists only as cu132 for Python 3.12).
 - Console entry point `falknerephys` maps to `falknerephys/cli.py:main`:
   - `falknerephys -kilosort [bin_path chanmap.json]` (no args opens folder/file dialogs for batch runs)
   - `falknerephys -bombcell ap.bin ap.meta kilosort_dir`

@@ -1,7 +1,14 @@
 name: FalknerEphys
 
 dependencies:
-  - python<=3.12.13
+  - python=3.12
   - pip
+  - git
   - pip:
       - -e .
+
+variables:
+  # bombcell 0.89 prints an emoji on import, which fails under cp1252 when output is piped.
+  PYTHONUTF8: "1"
+  # napari brings PyQt6; legacy gui.py still needs PyQt5. Make qtpy pick PyQt6.
+  QT_API: pyqt6
