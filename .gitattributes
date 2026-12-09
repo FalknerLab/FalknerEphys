@@ -1,0 +1,2 @@
+# Vendored patches must keep exact bytes (some upstream files are CRLF)
+falknerephys/vendor/unitmatch/patches/*.diff -text

@@ -1,0 +1,15 @@
+# paths_from_KS prepends a column of ones to channel_pos, so get_probe_geometry read shanks from that column, always found 1 shank, and multi-shank drift correction was off. Use the x column (second to last), which works for both (1, x, y) and (x, y) positions.
+diff --git a/UnitMatchPy/utils.py b/UnitMatchPy/utils.py
+index 79da49b..b4b059e 100644
+--- a/UnitMatchPy/utils.py
++++ b/UnitMatchPy/utils.py
+@@ -823,7 +823,8 @@ def get_probe_geometry(channel_pos, param, verbose=False):
+         The param dictionary updated with the calculated params
+     """
+     min_new_shank_distance = param["min_new_shank_distance"]
+-    x_val = np.unique(channel_pos[:, 0])
++    # lab patch 002: x is the second-to-last column; paths_from_KS prepends a column of ones
++    x_val = np.unique(channel_pos[:, -2])
+     x_val = np.sort(x_val)  # make sure they are in ascending order
+     x_spacing = np.diff(x_val)
+     too_close = np.argwhere(x_spacing < min_new_shank_distance)

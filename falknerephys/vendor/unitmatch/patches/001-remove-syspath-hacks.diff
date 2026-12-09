@@ -1,0 +1,70 @@
+# Vendored under falknerephys.vendor.unitmatch: don't append the vendor dir to sys.path, which would make a bare `import UnitMatchPy` resolve to this copy.
+diff --git a/DeepUnitMatch/testing/test.py b/DeepUnitMatch/testing/test.py
+index 8772e14..819f5fe 100644
+--- a/DeepUnitMatch/testing/test.py
++++ b/DeepUnitMatch/testing/test.py
+@@ -4,8 +4,7 @@ from pathlib import Path
+ 
+ # Paper scripts also import this module as `testing.test` with only DeepUnitMatch/ on
+ # the path; make the DeepUnitMatch package itself importable in that case.
+-if not (__package__ or "").startswith("DeepUnitMatch"):
+-    sys.path.append(str(Path(__file__).resolve().parents[2]))
++# (lab patch 001: sys.path hack removed; imports are package-absolute)
+ 
+ from falknerephys.vendor.unitmatch.DeepUnitMatch.utils.losses import clip_sim
+ from falknerephys.vendor.unitmatch.DeepUnitMatch.utils.npdataset import (
+diff --git a/DeepUnitMatch/testing/test_v2.py b/DeepUnitMatch/testing/test_v2.py
+index 2a3bec1..55aaa0d 100644
+--- a/DeepUnitMatch/testing/test_v2.py
++++ b/DeepUnitMatch/testing/test_v2.py
+@@ -7,7 +7,7 @@ import sys
+ from pathlib import Path
+ 
+ # Make the DeepUnitMatch package importable regardless of the caller's working directory.
+-sys.path.append(str(Path(__file__).resolve().parents[2]))
++# (lab patch 001: sys.path hack removed; imports are package-absolute)
+ 
+ from falknerephys.vendor.unitmatch.DeepUnitMatch.utils.losses_v2 import clip_sim, CustomClipLoss, Projector
+ from falknerephys.vendor.unitmatch.DeepUnitMatch.utils.npdataset_v2 import (
+diff --git a/DeepUnitMatch/train/train_AE.py b/DeepUnitMatch/train/train_AE.py
+index 6737c21..8ce09ad 100644
+--- a/DeepUnitMatch/train/train_AE.py
++++ b/DeepUnitMatch/train/train_AE.py
+@@ -13,8 +13,7 @@ import sys
+ 
+ # Paper scripts also import this module as `train.train_AE` with only DeepUnitMatch/ on
+ # the path; make the DeepUnitMatch package itself importable in that case.
+-if not (__package__ or "").startswith("DeepUnitMatch"):
+-    sys.path.append(str(Path(__file__).resolve().parents[2]))
++# (lab patch 001: sys.path hack removed; imports are package-absolute)
+ 
+ from falknerephys.vendor.unitmatch.DeepUnitMatch.utils import metric
+ from falknerephys.vendor.unitmatch.DeepUnitMatch.utils.AE_npdataset import AE_NeuropixelsDataset_cortexlab
+diff --git a/DeepUnitMatch/train/train_finetune.py b/DeepUnitMatch/train/train_finetune.py
+index ca3ba60..9d12a18 100644
+--- a/DeepUnitMatch/train/train_finetune.py
++++ b/DeepUnitMatch/train/train_finetune.py
+@@ -15,8 +15,7 @@ import sys
+ 
+ # Paper scripts also import this module as `train.train_finetune` with only DeepUnitMatch/ on
+ # the path; make the DeepUnitMatch package itself importable in that case.
+-if not (__package__ or "").startswith("DeepUnitMatch"):
+-    sys.path.append(str(Path(__file__).resolve().parents[2]))
++# (lab patch 001: sys.path hack removed; imports are package-absolute)
+ 
+ from falknerephys.vendor.unitmatch.DeepUnitMatch.utils import metric
+ from falknerephys.vendor.unitmatch.DeepUnitMatch.utils.losses import *
+diff --git a/DeepUnitMatch/train/train_finetunev2.py b/DeepUnitMatch/train/train_finetunev2.py
+index 7f2840a..46579f7 100644
+--- a/DeepUnitMatch/train/train_finetunev2.py
++++ b/DeepUnitMatch/train/train_finetunev2.py
+@@ -14,8 +14,7 @@ import sys
+ 
+ # Paper scripts also import this module as `train.train_finetunev2` with only DeepUnitMatch/ on
+ # the path; make the DeepUnitMatch package itself importable in that case.
+-if not (__package__ or "").startswith("DeepUnitMatch"):
+-    sys.path.append(str(Path(__file__).resolve().parents[2]))
++# (lab patch 001: sys.path hack removed; imports are package-absolute)
+ 
+ from falknerephys.vendor.unitmatch.DeepUnitMatch.utils import metric
+ from falknerephys.vendor.unitmatch.DeepUnitMatch.utils.losses_v2 import *

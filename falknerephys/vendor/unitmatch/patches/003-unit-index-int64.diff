@@ -1,0 +1,14 @@
+# pair.astype(np.int16) overflows above 32,767 pooled units and silently assigns wrong IDs.
+diff --git a/UnitMatchPy/assign_unique_id.py b/UnitMatchPy/assign_unique_id.py
+index 20430e0..4ac3de4 100644
+--- a/UnitMatchPy/assign_unique_id.py
++++ b/UnitMatchPy/assign_unique_id.py
+@@ -215,7 +215,7 @@ def assign_unique_id(output_prob_array, param, clus_info):
+     n_matches = 0
+     # Go through each pair and assign to groups!!
+     for pair in pairs_prob_sorted[:, :2]:
+-        pair = pair.astype(np.int16)
++        pair = pair.astype(np.int64)  # lab patch 003: int16 overflowed above 32,767 units
+ 
+         # Get the conservative group ID for the current 2 units
+         unit_a_conservative_id = unique_id_conservative[pair[0]]

@@ -1,0 +1,42 @@
+# `wave_duration_tmp.sum != 0` compared a method to 0 (always True) and a bare except hid the numpy-2 error from indexing argwhere output, leaving unshifted indices for the trajectory loop. Supersedes lab commit bb4e984.
+diff --git a/UnitMatchPy/param_functions.py b/UnitMatchPy/param_functions.py
+index 33a2a56..b6ef1a9 100644
+--- a/UnitMatchPy/param_functions.py
++++ b/UnitMatchPy/param_functions.py
+@@ -454,24 +454,21 @@ def get_avg_waveform_per_tp(
+                 > (np.sign(amplitude[i, cv]) * amplitude[i, cv] * 0.25)
+             )
+ 
+-            if wave_duration_tmp.sum != 0:
+-                try:
+-                    wave_duration_tmp = (
+-                        np.arange(wave_duration_tmp[0], wave_duration_tmp[-1] + 1)
+-                        + waveidx[0]
+-                    )
+-                    wave_duration_tmp = np.expand_dims(wave_duration_tmp, axis=1)
+-                    waveform_duration[i, cv] = len(wave_duration_tmp)
+-                except:
+-                    print(
+-                        f"unit{i} is very likely bad, no good time points in average waveform"
+-                    )
+-                    waveform_duration[i, cv] = np.nan
+-
++            # lab patch 004: argwhere gives (n, 1); test size, not the `.sum` method,
++            # and no bare except (it hid a numpy-2 error and left unshifted indices)
++            wave_duration_tmp = wave_duration_tmp[:, 0]
++            if wave_duration_tmp.size > 0:
++                wave_duration_tmp = (
++                    np.arange(wave_duration_tmp[0], wave_duration_tmp[-1] + 1)
++                    + waveidx[0]
++                )
++                wave_duration_tmp = np.expand_dims(wave_duration_tmp, axis=1)
++                waveform_duration[i, cv] = len(wave_duration_tmp)
+             else:
+                 print(
+-                    f"problem with active time points (waveform_duration) for unit {i}"
++                    f"unit{i} is very likely bad, no good time points in average waveform"
+                 )
++                waveform_duration[i, cv] = np.nan
+ 
+             # Projected location per time point
+             for idx in wave_duration_tmp:

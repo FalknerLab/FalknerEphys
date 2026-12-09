@@ -41,7 +41,8 @@ falknerephys/
     wm_import_demo.py    legacy White Matter demo (data in demos/wm/)
     glm_demo.py          GLM on the WM demo data
   resources/version.txt
-  UnitMatchPy/   ~9,000  [vendored] UnitMatch + DeepUnitMatch (+ 21.7 MB weights)
+  unitmatch.py            UnitMatch/DeepUnitMatch wrapper: match_sessions, provenance
+  vendor/unitmatch/       [vendored] UnitMatch v3.7.0 + lab patches (weights downloaded)
 tests/
   test_timeseries.py     timeseries.py
   test_load_phy.py       spikesort.load_phy on a synthetic Phy folder
@@ -61,7 +62,7 @@ Arrows point from importer to imported. Only `falknerephys` modules are shown.
                    v
  io/npx.py ---> spikesort.py ---------------------------+------------+
                    |   |   |                            |            |
- io/whitematter.py-+   |   +--> UnitMatchPy/ [vendored] |            |
+ io/whitematter.py-+   |   +--> vendor/unitmatch/ [vnd] |            |
    (load_phy)          |        (top-level import)      v            v
                        |                           plotting.py   timeseries.py  <-- modeling.py
                        |                           (venn2)            ^
@@ -74,7 +75,7 @@ Arrows point from importer to imported. Only `falknerephys` modules are shown.
 
 Structural problems visible in this graph (tracked below):
 - `io/npx.py` imports `spikesort` (for `run_ks4`): the I/O layer depends on the sorting layer, the wrong way round.
-- `spikesort.py` imports kilosort, torch (via kilosort), tkfilebrowser and UnitMatchPy at module level, so `load_phy` (and anything that imports it, such as `io/whitematter`) pulls in the whole sorting stack.
+- `spikesort.py` imports kilosort, torch (via kilosort), tkfilebrowser and vendored UnitMatch (`extract_raw_data`) at module level, so `load_phy` (and anything that imports it, such as `io/whitematter`) pulls in the whole sorting stack.
 - `spikesort.py` imports `plotting` for one helper (`venn2`).
 
 ### 1.3 Third-party dependencies by module
@@ -82,7 +83,7 @@ Structural problems visible in this graph (tracked below):
 | Module | Heavy / notable imports |
 | --- | --- |
 | `timeseries.py` | numpy |
-| `spikesort.py` | kilosort, tkfilebrowser, joblib, matplotlib, UnitMatchPy (top level); bombcell (inside functions) |
+| `spikesort.py` | kilosort, tkfilebrowser, joblib, matplotlib, vendored UnitMatch (top level); bombcell, `unitmatch` (inside functions) |
 | `modeling.py` | scikit-learn, scipy, statsmodels, umap-learn, joblib, matplotlib |
 | `register.py` | brainrender, brainglobe_atlasapi, opencv (`cv2`), tifffile, networkx, scikit-learn, joblib |
 | `io/npx.py` | kilosort (`save_probe`) |
@@ -173,7 +174,7 @@ Rules the target layout enforces:
 - `timeseries.py` stays the time layer; pynapple types never replace `Clock`/`TimeSeries`/`SpikeTrains`.
 - `falknerephys/bridge/pynapple.py` is the only module that imports `pynapple`. It sorts and validates timestamps and passes an explicit epoch starting at `t_start - 0.5/fs`.
 - The Bayesian decoder, shuffle nulls, 40 Hz PETHs and event-triggered averages are lab-owned, not taken from pynapple.
-- Each external engine is pinned to an exact, recorded code identity, not a loose version: Kilosort4 by git commit (`0e07514`; never 4.1.5–4.1.7) in its own locked CUDA env; Bombcell by hashed wheel (`0.89` now, a commit later); UnitMatch as one vendored upstream snapshot plus numbered lab patches, recorded in `UnitMatchPy/VENDORED.md`.
+- Each external engine is pinned to an exact, recorded code identity, not a loose version: Kilosort4 by git commit (`0e07514`; never 4.1.5–4.1.7) in its own locked CUDA env; Bombcell by hashed wheel (`0.89` now, a commit later); UnitMatch as one vendored upstream snapshot plus numbered lab patches, recorded in `falknerephys/vendor/unitmatch/VENDORED.md`.
 - Every engine run writes a provenance sidecar next to its output (`ks_provenance.json`, `bombcell_provenance.json`, `unitmatch_provenance.json`): versions, hardware, full parameters, input hashes.
 - Wrappers read engine results from disk (the Phy folder, the Bombcell parquet by cluster ID), never from return values or row positions, and fail loudly instead of degrading (CPU fallback, missing raw data).
 - A pin never changes in the middle of a cohort; a pin bump means re-running the cohort.
@@ -228,11 +229,11 @@ External-engine pinning steps, from the Kilosort4, Bombcell and UnitMatch review
 | B1 | Pin `bombcell==0.89` by hash; add `psutil` to `requirements.txt` | todo | |
 | B2 | Versioned `bombcell_params.yaml`; wrapper checks version, fails if raw extraction didn't run, reads labels by cluster ID, writes `bombcell_provenance.json` | todo | Overlaps step 1's "Bombcell units by array position" |
 | B3 | Bombcell regression test: exact labels on a fixture KS4 folder, plus synthetic edge cases | todo | Then evaluate a post-0.89 commit pin |
-| U1 | Fix shank detection in `spikesort.run_unitmatch` (pass `channel_pos[0][:, 1:]`); re-run 4-shank matches | todo | Multi-shank drift correction is currently off |
-| U2 | Write `UnitMatchPy/VENDORED.md` for the current mixed snapshot (`74d684c` + `de9a5c3`); delete stray LSpaper `UnitMatchPy` | todo | |
-| U3 | Re-vendor from v3.7.0 as one snapshot with `patches/*.diff` | todo | |
-| U4 | Weights: download by SHA-256 and load with `weights_only=True`, or list them in `MANIFEST.in` | todo | |
-| U5 | UnitMatch tests: synthetic per-shank drift recovery, golden real-data test, DeepUnitMatch output test | todo | |
+| U1 | Fix shank detection; re-run 4-shank matches | fix done (patch 002), re-runs todo | Earlier 4-shank matches used shank 0's drift everywhere |
+| U2 | `VENDORED.md`; delete stray LSpaper `UnitMatchPy` | done | Written for the v3.7.0 snapshot (U3) instead of the old mixed one |
+| U3 | Re-vendor from v3.7.0 as one snapshot with `patches/*.diff` | done | `falknerephys/vendor/unitmatch/`, `tools/vendor_unitmatch.py`; old `falknerephys/UnitMatchPy/` removed |
+| U4 | Weights: download by SHA-256 and load with `weights_only=True`, or list them in `MANIFEST.in` | done | `vendor/unitmatch/weights.py`; both models pinned |
+| U5 | UnitMatch tests: synthetic per-shank drift recovery, golden real-data test, DeepUnitMatch output test | partly done | `tests/test_unitmatch.py` has (a) and (c); golden real-data test (b) needs a lab fixture |
 
 Done before the review (for context): `timeseries.py` added; `load_phy` rebuilt on `Clock`/`SpikeTrains`; old spike-binning helpers retired (commits `73e6cad`, `d8a7518`).
 
@@ -242,8 +243,8 @@ Done before the review (for context): `timeseries.py` added; `load_phy` rebuilt 
 - [ ] Bombcell "good" units selected by array position, not cluster ID (`spikesort.load_phy`)
 - [ ] `cluster_info.tsv` read by fixed column index; parse by header (`spikesort.load_phy`)
 - [ ] Decoder scores default to best fold (`selection='max'`); shuffled KFold on time series leaks (`modeling.run_reg_decoder`)
-- [ ] UnitMatch glue: strict `<` drops first unit; output path mismatch with `run_ks4`; waveform read/write path mismatch (`spikesort`)
-- [ ] UnitMatch always detects one shank: `get_probe_geometry` reads the column of ones that `paths_from_KS` prepends (`spikesort.run_unitmatch`; tracked as U1)
+- [ ] UnitMatch glue: ~~strict `<` drops first unit~~ (fixed: `unitmatch.between_session_matches`); output path mismatch with `run_ks4`; waveform read/write path mismatch (`spikesort`)
+- [x] UnitMatch always detects one shank (fixed by vendored patch 002): `get_probe_geometry` reads the column of ones that `paths_from_KS` prepends (`spikesort.run_unitmatch`; tracked as U1)
 - [ ] IMRO probe maps assume NP2.0 4-shank (`io/npx.make_probe_from_imro`)
 - [ ] Bayesian decoder: Poisson likelihood on z-scored rates; underflow without max-subtraction (`modeling.bayesian_decode`)
 - [ ] CCG connectivity: 50 units hard-coded; view mutated in place (`modeling.functional_connectivity`)

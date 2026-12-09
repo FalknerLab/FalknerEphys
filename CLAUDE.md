@@ -38,7 +38,7 @@ The pipeline is a set of flat modules under `falknerephys/`. Each stage hands of
 2. **Spike sorting and curation** (`spikesort.py`)
    - `run_ks4` wraps Kilosort4 and writes `<bin_name>_kilosort4/` next to each `.ap.bin`. `find_bins_no_ks` skips bins that already have output.
    - `run_bombcell` writes a `bombcell/` subfolder inside the Phy dir.
-   - `run_unitmatch` / `run_deepunitmatch` track units across two sessions. `prep_raw_unitmatch` expects SpikeGLX naming: `<fold>/<fold>_g0_t0.imec0.ap.bin` with a `kilosort4/` subfolder.
+   - `run_unitmatch` / `run_deepunitmatch` track units across two sessions; they wrap `falknerephys/unitmatch.py` (`match_sessions`, any number of sessions), which writes `unitmatch_provenance.json`, `match_prob.npy` and `unit_ids.csv`. `prep_raw_unitmatch` expects SpikeGLX naming: `<fold>/<fold>_g0_t0.imec0.ap.bin` with a `kilosort4/` subfolder.
 3. **Loading spikes**
    - `spikesort.load_phy` is the central loader. It keeps only "good" units, taken from `cluster_group.tsv` or from Bombcell when `use_bombcell=True`, and converts samples to seconds through a `Clock`. You can pass `ephys_hz`/`offset_s`, or a fitted `clock=`.
    - `as_spiketrains=True` returns a `SpikeTrains` with per-unit `info` (amp, depth, shank, channel). The default legacy return is `(unit_dict, amps, depths, shanks, chans)`, where `unit_dict` is `{unit_id_str: spike_times_s}`.
@@ -97,7 +97,7 @@ The White Matter demo (`demos/wm/`, `io/whitematter.py`) is useful as a referenc
 
 ### Vendored code
 
-`UnitMatchPy/` (including `DeepUnitMatch/` and `TkinterTheme/`) is a vendored copy of the external UnitMatch project. Its imports were rewritten to `falknerephys.UnitMatchPy...`. Treat it as third-party code and keep changes there minimal. It currently mixes two upstream commits: core is `74d684c` and DeepUnitMatch is `de9a5c3`. Record every local change as a patch (see the UnitMatch pinning review).
+`falknerephys/vendor/unitmatch/` holds UnitMatch v3.7.0 (`b1444a1`) plus numbered lab patches, rebuilt by `tools/vendor_unitmatch.py`; `VENDORED.md` there is the record. Never hand-edit `vendor/unitmatch/UnitMatchPy/` or `DeepUnitMatch/`: add a `patches/NNN-*.diff` and re-run the script. DeepUnitMatch weights are not in git; `vendor/unitmatch/weights.py` downloads them by pinned commit and SHA-256. Import only via `falknerephys.vendor.unitmatch...`; there must be no separate `UnitMatchPy` install in the env.
 
 ### Platform direction (SpikeInterface evaluation)
 
@@ -117,7 +117,7 @@ The White Matter demo (`demos/wm/`, `io/whitematter.py`) is useful as a referenc
 
 ### Pinning the external engines (Kilosort4, Bombcell, UnitMatch)
 
-Read the matching review before changing `run_ks4`, `run_bombcell` or `run_unitmatch`/`run_deepunitmatch`, before bumping any of these engines, or before editing `UnitMatchPy/`:
+Read the matching review before changing `run_ks4`, `run_bombcell` or `run_unitmatch`/`run_deepunitmatch`, before bumping any of these engines, or before editing `falknerephys/vendor/unitmatch/`:
 - `docs/reviews/2026-12-08-kilosort4-pinning.md`
 - `docs/reviews/2026-12-08-bombcell-pinning.md`
 - `docs/reviews/2026-12-08-unitmatch-pinning.md`
@@ -133,9 +133,8 @@ In short:
   - Fail if raw extraction didn't run. Read labels by cluster ID.
   - NaN metrics pass every MUA test in 0.89.
 - **UnitMatch.**
-  - Keep vendoring, as one snapshot plus numbered lab patches recorded in `UnitMatchPy/VENDORED.md`.
-  - `get_probe_geometry` reads the column of ones that `paths_from_KS` prepends, so multi-shank drift correction is off. Pass `channel_pos[0][:, 1:]`.
-  - Load weights with `weights_only=True`.
+  - Done (2026-12-09): re-vendored v3.7.0 with patches 001–008 (`vendor/unitmatch/VENDORED.md`), including the shank-detection fix (patch 002) and `weights_only=True` loading. Matches from before this on 4-shank probes used shank 0's drift for every shank: re-run them.
+  - Still open: the golden real-data regression test.
 - **All three.**
   - Write a provenance JSON next to every run.
   - Never change a pin in the middle of a cohort.

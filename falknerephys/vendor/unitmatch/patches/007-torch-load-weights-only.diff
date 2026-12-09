@@ -1,0 +1,27 @@
+# torch.load(weights_only=False) can run arbitrary pickle code; the inference checkpoints hold only tensors and plain containers.
+diff --git a/DeepUnitMatch/testing/test.py b/DeepUnitMatch/testing/test.py
+index 819f5fe..9630bbe 100644
+--- a/DeepUnitMatch/testing/test.py
++++ b/DeepUnitMatch/testing/test.py
+@@ -100,7 +100,7 @@ def load_trained_model(device="cpu", read_path=None, n_output=256):
+ 
+     print(f"Loading model from {read_path}...")
+ 
+-    checkpoint = torch.load(read_path, map_location=device, weights_only=False)
++    checkpoint = torch.load(read_path, map_location=device, weights_only=True)  # lab patch 007
+     config = checkpoint.get("config") or {}
+     n_output = config.get("n_output", n_output)
+ 
+diff --git a/DeepUnitMatch/testing/test_v2.py b/DeepUnitMatch/testing/test_v2.py
+index 55aaa0d..38f9240 100644
+--- a/DeepUnitMatch/testing/test_v2.py
++++ b/DeepUnitMatch/testing/test_v2.py
+@@ -72,7 +72,7 @@ def load_trained_model(device="cpu", read_path=None, n_output=256):
+     if read_path is None:
+         current_dir = Path(__file__).parent.parent
+         read_path = current_dir / "utils" / "model"
+-    checkpoint = torch.load(read_path, map_location=device)
++    checkpoint = torch.load(read_path, map_location=device, weights_only=True)  # lab patch 007
+ 
+     if "n_output" in checkpoint and checkpoint["n_output"] != n_output:
+         raise ValueError(
