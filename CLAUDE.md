@@ -27,6 +27,8 @@ conda activate FalknerEphys
 
 ## Architecture
 
+`docs/architecture.md` is the living schematic of the repo: package layout, internal import graph, on-disk data flow, the target platform, and a migration tracker. **Update it in the same commit** whenever you add, remove or move a module or function between modules, change imports between `falknerephys` modules, change what a stage reads or writes on disk, or complete a migration step. Add a dated line to its change log.
+
 The pipeline is a set of flat modules under `falknerephys/`. Each stage hands off to the next through files on disk, mostly in Phy format.
 
 1. **Raw I/O** (`io/`)
@@ -95,7 +97,48 @@ The White Matter demo (`demos/wm/`, `io/whitematter.py`) is useful as a referenc
 
 ### Vendored code
 
-`UnitMatchPy/` (including `DeepUnitMatch/` and `TkinterTheme/`) is a vendored copy of the external UnitMatch project. Its imports were rewritten to `falknerephys.UnitMatchPy...`. Treat it as third-party code and keep changes there minimal.
+`UnitMatchPy/` (including `DeepUnitMatch/` and `TkinterTheme/`) is a vendored copy of the external UnitMatch project. Its imports were rewritten to `falknerephys.UnitMatchPy...`. Treat it as third-party code and keep changes there minimal. It currently mixes two upstream commits: core is `74d684c` and DeepUnitMatch is `de9a5c3`. Record every local change as a patch (see the UnitMatch pinning review).
+
+### Platform direction (SpikeInterface evaluation)
+
+`docs/reviews/2026-12-08-spikeinterface-evaluation.md` records the decision on whether to build on SpikeInterface (SI). Read it before adding SI, neo or probeinterface imports, or before touching `spikesort.py`, `io/npx.py` or quality metrics. In short:
+- FalknerEphys stays the foundation, with `timeseries.py` as its core. SI is used at most as a pinned I/O adapter (one module, `falknerephys/io/spikeglx.py`), never imported elsewhere.
+- KS4's own preprocessing (filtering, CAR, whitening, drift correction) is the source of truth. SI preprocessing is for inspection only, never KS4 input.
+- Keep the real `bombcell` package for unit labels and UnitMatch for cross-day tracking. Don't substitute SI's `bombcell_label_units`, `export_to_phy`, UnitRefine or its KS4 wrapper.
+- The doc lists known bugs with line numbers (as of 2026-12-08) and an ordered migration plan.
+
+### Analysis-library direction (pynapple evaluation)
+
+`docs/reviews/2026-12-08-pynapple-evaluation.md` records the decision on pynapple. Read it before adding pynapple imports, or before changing time semantics in `timeseries.py` or analyses in `modeling.py`. In short:
+- `timeseries.py` stays the time layer: `Clock`, drift fits, half-open windows, the shared grid. Don't replace its types with pynapple's `Tsd`/`TsGroup`/`IntervalSet`.
+- pynapple is used only as an analysis library through one pinned bridge module (planned: `falknerephys/bridge/pynapple.py`, optional `analysis` extra), never imported elsewhere.
+- The bridge always sorts and validates timestamps and passes an explicit epoch starting at `t_start - 0.5/fs`. pynapple silently misaligns data for unsorted timestamps, and its bin edges drift at bin sizes that aren't whole nanoseconds (e.g. 1/30000 s).
+- Adopt through the bridge, with `range`, `fs`, `rates` and epochs passed explicitly: tuning curves, Skaggs information, CCGs, spike PETHs, Butterworth filtering. Own: the Bayesian decoder, shuffles, 40 Hz PETHs and event-triggered averages, and an `Epochs` type.
+
+### Pinning the external engines (Kilosort4, Bombcell, UnitMatch)
+
+Read the matching review before changing `run_ks4`, `run_bombcell` or `run_unitmatch`/`run_deepunitmatch`, before bumping any of these engines, or before editing `UnitMatchPy/`:
+- `docs/reviews/2026-12-08-kilosort4-pinning.md`
+- `docs/reviews/2026-12-08-bombcell-pinning.md`
+- `docs/reviews/2026-12-08-unitmatch-pinning.md`
+
+In short:
+- **Kilosort4.**
+  - Pin by commit, `0e07514`, in a separate locked env with CUDA torch. Never use 4.1.5–4.1.7: their swarmsplitter bug skips the refractory veto on cluster splits.
+  - The `FalknerEphys` env currently has `torch 2.13.0+cpu`.
+  - Read `fs`/`n_chan_bin` from `.meta`, and read results from the Phy folder, not from `run_kilosort`'s return value.
+- **Bombcell.**
+  - Pin `0.89` by hash; post-0.89 defaults change labels.
+  - Freeze every parameter and pass a deep copy, because `run_bombcell` mutates it.
+  - Fail if raw extraction didn't run. Read labels by cluster ID.
+  - NaN metrics pass every MUA test in 0.89.
+- **UnitMatch.**
+  - Keep vendoring, as one snapshot plus numbered lab patches recorded in `UnitMatchPy/VENDORED.md`.
+  - `get_probe_geometry` reads the column of ones that `paths_from_KS` prepends, so multi-shank drift correction is off. Pass `channel_pos[0][:, 1:]`.
+  - Load weights with `weights_only=True`.
+- **All three.**
+  - Write a provenance JSON next to every run.
+  - Never change a pin in the middle of a cohort.
 
 ## Gotchas
 

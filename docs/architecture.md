@@ -1,0 +1,261 @@
+# FalknerEphys architecture schematic
+
+Living map of the repo: what the modules are, how they depend on each other, how data moves between them on disk, and how far the platform migration has progressed.
+
+> **Keep this file current.** Update it in the same commit as any change that:
+> - adds, removes, renames or splits a module, or moves a function between modules;
+> - adds or removes an import between `falknerephys` modules, or a top-level third-party import;
+> - changes what a pipeline stage reads or writes on disk;
+> - completes (or reverses) any item in the [migration tracker](#migration-tracker).
+>
+> Then add a dated line to the [change log](#change-log). Line counts are approximate and only need refreshing when they change materially.
+
+Sources: the code as of 2026-12-08 (commit `d8a7518`), and the target design in [`reviews/2026-12-08-spikeinterface-evaluation.md`](reviews/2026-12-08-spikeinterface-evaluation.md), section "Proposed platform and migration path", and the analysis-library decision in [`reviews/2026-12-08-pynapple-evaluation.md`](reviews/2026-12-08-pynapple-evaluation.md). The pinning plans for the external engines are in [`reviews/2026-12-08-kilosort4-pinning.md`](reviews/2026-12-08-kilosort4-pinning.md), [`reviews/2026-12-08-bombcell-pinning.md`](reviews/2026-12-08-bombcell-pinning.md) and [`reviews/2026-12-08-unitmatch-pinning.md`](reviews/2026-12-08-unitmatch-pinning.md). GUI plans live in [`features/web-gui.md`](features/web-gui.md).
+
+Legend: `[lab]` lab-owned code, `[ext]` external tool, `[SI]` SpikeInterface (pinned adapter only), `[pyn]` pynapple (pinned bridge only), `[vendored]` third-party code copied into the repo, `(raw)` raw data on disk.
+
+---
+
+## 1. Current state
+
+### 1.1 Package layout
+
+```
+falknerephys/
+  __init__.py            (empty)
+  cli.py           86    console entry point `falknerephys` -> main()
+  timeseries.py   533    [lab] Clock, TimeSeries, SpikeTrains, align, make_grid, overlap, to_ms   (numpy only)
+  spikesort.py    574    [lab glue] run_ks4, find_bins_no_ks, load_phy, run_bombcell,
+                         compare_bombcell_manual, prep_raw_unitmatch, load_unitmatch,
+                         run_unitmatch, run_deepunitmatch, split_trials_from_daq
+  modeling.py     635    [lab] decoders, GLM, embeddings, Bayesian decoder, Granger,
+                         functional connectivity, mutual information, simulators
+  register.py     432    [lab] tiff stack, brainreg, shank tracing, channel -> Allen CCF, brainrender views
+  plotting.py     326    [lab] matplotlib helpers, fempl_style
+  gui.py          495    PyQt5 skeleton, to be replaced by a web GUI (see features/web-gui.md)
+  io/
+    npx.py        119    [lab] OneBox reader, .meta lookup, IMRO -> KS4 probe
+    whitematter.py 107   [lab, legacy] White Matter .tdms -> .h5 / .yaml
+    probe_chan_maps/     KS channel maps (.mat) for standard probes
+  demos/
+    wm_import_demo.py    legacy White Matter demo (data in demos/wm/)
+    glm_demo.py          GLM on the WM demo data
+  resources/version.txt
+  UnitMatchPy/   ~9,000  [vendored] UnitMatch + DeepUnitMatch (+ 21.7 MB weights)
+tests/
+  test_timeseries.py     timeseries.py
+  test_load_phy.py       spikesort.load_phy on a synthetic Phy folder
+docs/
+  architecture.md        this file
+  features/web-gui.md    web GUI plan and decision log
+  reviews/               dated reviews (SpikeInterface, pynapple; KS4, Bombcell, UnitMatch pinning)
+```
+
+### 1.2 Internal import graph
+
+Arrows point from importer to imported. Only `falknerephys` modules are shown.
+
+```
+                 cli.py ----(lazy, inside main)----> register.py
+                   |
+                   v
+ io/npx.py ---> spikesort.py ---------------------------+------------+
+                   |   |   |                            |            |
+ io/whitematter.py-+   |   +--> UnitMatchPy/ [vendored] |            |
+   (load_phy)          |        (top-level import)      v            v
+                       |                           plotting.py   timeseries.py  <-- modeling.py
+                       |                           (venn2)            ^
+ demos/wm_import_demo -+--> io/whitematter, plotting                  |
+ demos/glm_demo ---------> demos/wm_import_demo, modeling ------------+
+
+ register.py, gui.py: import nothing from the package
+ timeseries.py:       imports nothing from the package (numpy only)  <- must stay this way
+```
+
+Structural problems visible in this graph (tracked below):
+- `io/npx.py` imports `spikesort` (for `run_ks4`): the I/O layer depends on the sorting layer, the wrong way round.
+- `spikesort.py` imports kilosort, torch (via kilosort), tkfilebrowser and UnitMatchPy at module level, so `load_phy` (and anything that imports it, such as `io/whitematter`) pulls in the whole sorting stack.
+- `spikesort.py` imports `plotting` for one helper (`venn2`).
+
+### 1.3 Third-party dependencies by module
+
+| Module | Heavy / notable imports |
+| --- | --- |
+| `timeseries.py` | numpy |
+| `spikesort.py` | kilosort, tkfilebrowser, joblib, matplotlib, UnitMatchPy (top level); bombcell (inside functions) |
+| `modeling.py` | scikit-learn, scipy, statsmodels, umap-learn, joblib, matplotlib |
+| `register.py` | brainrender, brainglobe_atlasapi, opencv (`cv2`), tifffile, networkx, scikit-learn, joblib |
+| `io/npx.py` | kilosort (`save_probe`) |
+| `io/whitematter.py` | nptdms, h5py, PyYAML |
+| `gui.py` | PyQt5, nptdms, PyYAML, matplotlib |
+
+All 24 entries in `requirements.txt` are unpinned. `matplotloom` and `morphapi` are listed but never imported; `opencv` and `brainglobe_atlasapi` are imported but not listed.
+
+### 1.4 Data flow on disk (current)
+
+```
+(raw) <run>/<run>_g0_t0.imec0.ap.bin + .ap.meta          (raw) DAQ / OneBox / camera / SLEAP .h5
+        |                                                        |
+        |  spikesort.run_ks4  (KS4 defaults, n_chan_bin=385,     |  io/npx.read_onebox_bin
+        |   fs = KS4 default 30 kHz, not read from .meta)        |  spikesort.split_trials_from_daq
+        v                                                        |   (spike_hz / daq_hz args, not yet
+<bin_stem>_kilosort4/   Phy folder:                              |    on timeseries types)
+  spike_times.npy, spike_clusters.npy, cluster_group.tsv,        |
+  cluster_info.tsv (after Phy curation), templates, ...          |
+        |                                                        |
+        |  spikesort.run_bombcell  -> <phy>/bombcell/            |
+        |  spikesort.run_unitmatch / run_deepunitmatch           |
+        |   (expects <fold>/kilosort4/, which run_ks4 does       |
+        |    not write: the two stages do not chain yet)         |
+        v                                                        |
+spikesort.load_phy(phy, clock=Clock(...), as_spiketrains=True)   |
+        |                                                        |
+        v                                                        v
+timeseries: SpikeTrains --bin/firing_rate--> TimeSeries ---- align() ----> common grid (s)
+        |
+        +--> modeling (decoders, GLM, MI, ...)
+        +--> plotting
+
+(raw) light-sheet histology tiffs --register.make_tiff_stack--> brainreg --> shank tracks --> channel -> CCF region
+```
+
+### 1.5 CLI surface (`cli.py`)
+
+| Flag | Calls |
+| --- | --- |
+| `-kilosort [bin chanmap.json]` | `spikesort.run_ks4` (file dialogs if no args) |
+| `-bombcell ap.bin ap.meta ks_dir` | `spikesort.run_bombcell` |
+| `-brainreg tiff [chanmap.json] [-notrace] [-minsig]` | `register.register_probes` |
+| `-unitmatch ks_dir0 ks_dir1` | `spikesort.prep_raw_unitmatch`, `run_unitmatch` |
+| (none) | prints `resources/version.txt` |
+
+---
+
+## 2. Target state
+
+From the SpikeInterface review. `timeseries.py` is the core; SpikeInterface is confined to one pinned adapter module; external engines (KS4, Bombcell, UnitMatch, DREDge) are called directly at pinned versions. If SI churns or stalls, only the adapter changes.
+
+```
+Every stream converges on the lab-owned timeseries layer
+
+(raw) SpikeGLX AP/LF .bin + .meta          (raw) NIDQ / OneBox / camera / SLEAP
+        |                                          |
+[SI]  io/spikeglx.py (the only SI import) ---> [lab] sync: imec + NIDQ TTL edges,
+      pinned read_spikeglx + probeinterface         pulse matching, piecewise drift fit
+        |                                          |   (extends Clock.from_sync)
+[ext] Kilosort4 preprocessing                      |
+      filter, CAR, whitening, drift; logged        |
+        |                                          |
+[ext] Kilosort4 sorting, run_kilosort called       |
+      directly, pinned; DREDge drift cross-check   |
+        |                                          |
+[ext] Bombcell (unit labels) + UnitMatch           |
+      (cross-day unit IDs)                         |
+        |                                          |
+        v                                          v
+[lab] timeseries: Clock, SpikeTrains, TimeSeries, align()
+      the platform's core: every stream in seconds on one clock
+        |                     |                      |
+[lab] modeling          [lab] register          [lab] web GUI
+      decoders, GLMs, MI      brainreg, CCF          calls the Python API only
+        |
+[pyn] bridge/pynapple.py (the only pynapple import)
+      tuning curves, Skaggs info, CCGs, spike PETHs
+```
+
+Rules the target layout enforces:
+- `timeseries.py` imports nothing from the package.
+- `falknerephys/io/spikeglx.py` is the only module that imports `spikeinterface`, `neo` or `probeinterface`.
+- KS4's own preprocessing is the source of truth. SI preprocessing (`phase_shift`, bad-channel detection) is for inspection only, never KS4 input.
+- Unit labels come from the real `bombcell` package; cross-day tracking from UnitMatch. Not SI's `bombcell_label_units`, `export_to_phy`, UnitRefine or KS4 wrapper.
+- Heavy stacks are optional extras (`sort`, `register`, `gui`), imported inside the functions that need them, so `timeseries` + `load_phy` install light.
+- Summary quality metrics are lab-owned and matched to Bombcell's definitions.
+- `timeseries.py` stays the time layer; pynapple types never replace `Clock`/`TimeSeries`/`SpikeTrains`.
+- `falknerephys/bridge/pynapple.py` is the only module that imports `pynapple`. It sorts and validates timestamps and passes an explicit epoch starting at `t_start - 0.5/fs`.
+- The Bayesian decoder, shuffle nulls, 40 Hz PETHs and event-triggered averages are lab-owned, not taken from pynapple.
+- Each external engine is pinned to an exact, recorded code identity, not a loose version: Kilosort4 by git commit (`0e07514`; never 4.1.5–4.1.7) in its own locked CUDA env; Bombcell by hashed wheel (`0.89` now, a commit later); UnitMatch as one vendored upstream snapshot plus numbered lab patches, recorded in `UnitMatchPy/VENDORED.md`.
+- Every engine run writes a provenance sidecar next to its output (`ks_provenance.json`, `bombcell_provenance.json`, `unitmatch_provenance.json`): versions, hardware, full parameters, input hashes.
+- Wrappers read engine results from disk (the Phy folder, the Bombcell parquet by cluster ID), never from return values or row positions, and fail loudly instead of degrading (CPU fallback, missing raw data).
+- A pin never changes in the middle of a cohort; a pin bump means re-running the cohort.
+
+Planned new or changed modules (not yet created):
+
+| Module | Role |
+| --- | --- |
+| `io/spikeglx.py` | Pinned SI/neo/probeinterface adapter: readers, gains, probe geometry. Replaces most of `io/npx.py`. |
+| sync module (name TBD) | TTL edge extraction (imec sync channel, NIDQ, camera), pulse matching, piecewise `Clock` fit; validated against TPrime. |
+| metrics module (name TBD) | Hill ISI contamination, Llobet contamination, presence ratio, SNR, amplitude cutoff, firing range, matched to Bombcell. |
+| `bridge/pynapple.py` | Pinned pynapple bridge (optional `analysis` extra): `to_tsgroup`, `to_tsd`, `from_pynapple`, plus one wrapper per adopted analysis with explicit `range`/`fs`/`rates`/epochs. |
+| `Epochs` in `timeseries.py` | Sorted half-open intervals: union, intersect, difference, drop short epochs. Or use `nap.IntervalSet` through the bridge (decision pending). |
+| `gui/` (proposed) | Web GUI backend + static frontend; see `features/web-gui.md`. Replaces `gui.py`. |
+
+---
+
+## 3. Migration tracker
+
+Steps from the review, in order. Status: `todo`, `in progress`, `done`. Mark items done here when the change lands, with the commit or date.
+
+| # | Step | Status | Notes |
+| --- | --- | --- | --- |
+| 1 | Fix confirmed bugs, with a regression test each | todo | Checklist below |
+| 2 | Decouple imports; split `requirements.txt` into extras (`sort`, `register`, `gui`) | todo | Also fix `io/npx -> spikesort` dependency and unused/missing requirements |
+| 3 | Add `io/spikeglx.py` SI adapter; pin `spikeinterface`, `neo`, `probeinterface`; run manifest; gain + geometry test per probe type | todo | |
+| 4 | Build sync as a lab module; validate against TPrime | todo | Extends `Clock.from_sync` |
+| 5 | Leave preprocessing to KS4; log every KS4 setting with output | todo | SI `phase_shift` / bad channels for inspection only |
+| 6 | Rewrite `run_ks4` to call `run_kilosort` directly: `fs` from `imSampRate`, per-probe output folder, KS4 version recorded; DREDge LF cross-check | todo | Must produce the folder layout UnitMatch glue expects |
+| 7 | Own summary metrics, matched to Bombcell | todo | |
+| 8 | Validate once with hybrid ground truth (separate env, SI `generation`) | todo | |
+
+Analysis-library steps, from the pynapple review:
+
+| # | Step | Status | Notes |
+| --- | --- | --- | --- |
+| P1 | Freeze time conventions as a spec in `timeseries.py`'s docstring; boundary-case tests (spike on window end, touching epochs, stream starting mid-bin) | todo | |
+| P2 | Add `Epochs` to `timeseries.py`, or decide on `nap.IntervalSet` via the bridge | todo | |
+| P3 | Build `bridge/pynapple.py` as an optional `analysis` extra; pin pynapple; round-trip and binning-match tests | todo | |
+| P4 | Replace `modeling.bayesian_decode` with a log-domain matrix-product decoder, tested against `nap.decode_bayes` | todo | Overlaps step 1's Bayesian decoder item |
+| P5 | Move tuning curves, Skaggs info, CCGs and spike PETHs onto pynapple via the bridge | todo | |
+| P6 | Report pynapple's unsorted-timestamp and bin-drift bugs upstream; re-run bridge tests before each pin bump | todo | |
+
+External-engine pinning steps, from the Kilosort4, Bombcell and UnitMatch reviews:
+
+| # | Step | Status | Notes |
+| --- | --- | --- | --- |
+| K1 | Separate locked `ks4-sort` env: CUDA torch from an explicit index, Kilosort at `0e07514`, hashed lock file | todo | Lab env has `torch 2.13.0+cpu`; installed KS 4.1.7 has the swarmsplitter split-veto bug |
+| K2 | Harden `run_ks4`: refuse CPU, full explicit settings, `fs`/`n_chan_bin` from `.meta`, refuse overwrite, write `ks_provenance.json` | todo | Overlaps step 6 |
+| K3 | KS4 regression test on a GPU machine (OSF snippet + lab NP2.0 4-shank snippet), tolerances 2.5% spikes / 5% units | todo | |
+| K4 | Re-sort (or re-curate for over-splits) every session sorted with KS 4.1.5–4.1.7 | todo | |
+| B1 | Pin `bombcell==0.89` by hash; add `psutil` to `requirements.txt` | todo | |
+| B2 | Versioned `bombcell_params.yaml`; wrapper checks version, fails if raw extraction didn't run, reads labels by cluster ID, writes `bombcell_provenance.json` | todo | Overlaps step 1's "Bombcell units by array position" |
+| B3 | Bombcell regression test: exact labels on a fixture KS4 folder, plus synthetic edge cases | todo | Then evaluate a post-0.89 commit pin |
+| U1 | Fix shank detection in `spikesort.run_unitmatch` (pass `channel_pos[0][:, 1:]`); re-run 4-shank matches | todo | Multi-shank drift correction is currently off |
+| U2 | Write `UnitMatchPy/VENDORED.md` for the current mixed snapshot (`74d684c` + `de9a5c3`); delete stray LSpaper `UnitMatchPy` | todo | |
+| U3 | Re-vendor from v3.7.0 as one snapshot with `patches/*.diff` | todo | |
+| U4 | Weights: download by SHA-256 and load with `weights_only=True`, or list them in `MANIFEST.in` | todo | |
+| U5 | UnitMatch tests: synthetic per-shank drift recovery, golden real-data test, DeepUnitMatch output test | todo | |
+
+Done before the review (for context): `timeseries.py` added; `load_phy` rebuilt on `Clock`/`SpikeTrains`; old spike-binning helpers retired (commits `73e6cad`, `d8a7518`).
+
+### Step 1 checklist (confirmed bugs)
+
+- [ ] OneBox voltage conversion 2× too large (`io/npx.py` `read_onebox_bin`)
+- [ ] Bombcell "good" units selected by array position, not cluster ID (`spikesort.load_phy`)
+- [ ] `cluster_info.tsv` read by fixed column index; parse by header (`spikesort.load_phy`)
+- [ ] Decoder scores default to best fold (`selection='max'`); shuffled KFold on time series leaks (`modeling.run_reg_decoder`)
+- [ ] UnitMatch glue: strict `<` drops first unit; output path mismatch with `run_ks4`; waveform read/write path mismatch (`spikesort`)
+- [ ] UnitMatch always detects one shank: `get_probe_geometry` reads the column of ones that `paths_from_KS` prepends (`spikesort.run_unitmatch`; tracked as U1)
+- [ ] IMRO probe maps assume NP2.0 4-shank (`io/npx.make_probe_from_imro`)
+- [ ] Bayesian decoder: Poisson likelihood on z-scored rates; underflow without max-subtraction (`modeling.bayesian_decode`)
+- [ ] CCG connectivity: 50 units hard-coded; view mutated in place (`modeling.functional_connectivity`)
+- [ ] CLI: `-brainreg` without `-minsig` crashes; `-notrace False` is truthy (`cli.py`)
+- [ ] `make_tiff_stack` swaps its arguments (`register.py`)
+
+The review also lists unverified findings (in `spikesort`, `io/npx`, `io/whitematter`, `modeling`, `register`); verify each before fixing.
+
+---
+
+## Change log
+
+- 2026-12-08: File created from the code at `d8a7518` and the SpikeInterface review's migration plan.
+- 2026-12-08: Added the pynapple review's decision: `[pyn]` bridge in the target state, planned `bridge/pynapple.py` and `Epochs`, and migration steps P1–P6.
+- 2026-12-08: Added the Kilosort4, Bombcell and UnitMatch pinning reviews: pinning and provenance rules in the target state, steps K1–K4, B1–B3, U1–U5, and the UnitMatch shank-detection bug in the step 1 checklist.
