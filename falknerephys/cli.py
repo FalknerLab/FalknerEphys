@@ -1,7 +1,7 @@
 import os
 import argparse
 
-from falknerephys.spikesort import run_ks4, run_bombcell, run_unitmatch, prep_raw_unitmatch
+from falknerephys.spikesort import run_bombcell, run_unitmatch, prep_raw_unitmatch
 
 
 def main():
@@ -53,6 +53,7 @@ def main():
             register_probes(args['brainreg'][0], json_file, min_sig=int(args['minsig'][0]))
 
     if args['kilosort'] is not None:
+        from falknerephys.kilosort4 import run_ks4
         if len(args['kilosort']) == 2:
             run_ks4(args['kilosort'][0], args['kilosort'][1])
         elif len(args['kilosort']) == 0:

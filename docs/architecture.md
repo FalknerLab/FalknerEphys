@@ -25,9 +25,10 @@ falknerephys/
   __init__.py            (empty)
   cli.py           86    console entry point `falknerephys` -> main()
   timeseries.py   533    [lab] Clock, TimeSeries, SpikeTrains, align, make_grid, overlap, to_ms   (numpy only)
-  spikesort.py    574    [lab glue] run_ks4, find_bins_no_ks, load_phy, run_bombcell,
-                         compare_bombcell_manual, prep_raw_unitmatch, load_unitmatch,
-                         run_unitmatch, run_deepunitmatch, split_trials_from_daq
+  kilosort4.py     85    [lab glue] Kilosort4 interface: run_ks4, find_bins_no_ks, PROBE_MAP_DIR
+  spikesort.py    307    [lab glue] load_phy, run_bombcell, compare_bombcell_manual,
+                         prep_raw_unitmatch, load_unitmatch, run_unitmatch, run_deepunitmatch,
+                         split_trials_from_daq; deprecated lazy aliases for the kilosort4 names
   modeling.py     635    [lab] decoders, GLM, embeddings, Bayesian decoder, Granger,
                          functional connectivity, mutual information, simulators
   register.py     432    [lab] tiff stack, brainreg, shank tracing, channel -> Allen CCF, brainrender views
@@ -57,10 +58,10 @@ docs/
 Arrows point from importer to imported. Only `falknerephys` modules are shown.
 
 ```
-                 cli.py ----(lazy, inside main)----> register.py
+                 cli.py ----(lazy, inside main)----> register.py, kilosort4.py
                    |
                    v
- io/npx.py ---> spikesort.py ---------------------------+------------+
+                spikesort.py ---------------------------+------------+
                    |   |   |                            |            |
  io/whitematter.py-+   |   +--> vendor/unitmatch/ [vnd] |            |
    (load_phy)          |        (top-level import)      v            v
@@ -69,13 +70,16 @@ Arrows point from importer to imported. Only `falknerephys` modules are shown.
  demos/wm_import_demo -+--> io/whitematter, plotting                  |
  demos/glm_demo ---------> demos/wm_import_demo, modeling ------------+
 
- register.py, gui.py: import nothing from the package
+ io/npx.py ----(lazy, inside process_imec_data)----> kilosort4.py
+ spikesort.py --(lazy, deprecated __getattr__ alias)--> kilosort4.py
+
+ register.py, gui.py, kilosort4.py: import nothing from the package
  timeseries.py:       imports nothing from the package (numpy only)  <- must stay this way
 ```
 
 Structural problems visible in this graph (tracked below):
-- `io/npx.py` imports `spikesort` (for `run_ks4`): the I/O layer depends on the sorting layer, the wrong way round.
-- `spikesort.py` imports kilosort, torch (via kilosort), tkfilebrowser and vendored UnitMatch (`extract_raw_data`) at module level, so `load_phy` (and anything that imports it, such as `io/whitematter`) pulls in the whole sorting stack.
+- `io/npx.py` imports `kilosort4` (for `run_ks4`, inside `process_imec_data`): the I/O layer still depends on the sorting layer, the wrong way round, though no longer at import time.
+- `spikesort.py` imports vendored UnitMatch (`extract_raw_data`) at module level, so `load_phy` (and anything that imports it, such as `io/whitematter`) still pulls in part of the sorting stack. It no longer imports kilosort, torch or tkfilebrowser (moved to `kilosort4.py`, 2026-12-09).
 - `spikesort.py` imports `plotting` for one helper (`venn2`).
 
 ### 1.3 Third-party dependencies by module
@@ -83,7 +87,8 @@ Structural problems visible in this graph (tracked below):
 | Module | Heavy / notable imports |
 | --- | --- |
 | `timeseries.py` | numpy |
-| `spikesort.py` | kilosort, tkfilebrowser, joblib, matplotlib, vendored UnitMatch (top level); bombcell, `unitmatch` (inside functions) |
+| `kilosort4.py` | kilosort (top level); tkfilebrowser (inside `run_ks4`, dialog paths only) |
+| `spikesort.py` | joblib, matplotlib, vendored UnitMatch (top level); bombcell, `unitmatch`, `kilosort4` (inside functions) |
 | `modeling.py` | scikit-learn, scipy, statsmodels, umap-learn, joblib, matplotlib |
 | `register.py` | brainrender, brainglobe_atlasapi, opencv (`cv2`), tifffile, networkx, scikit-learn, joblib |
 | `io/npx.py` | kilosort (`save_probe`) |
@@ -97,7 +102,7 @@ All 24 entries in `requirements.txt` are unpinned. `matplotloom` and `morphapi` 
 ```
 (raw) <run>/<run>_g0_t0.imec0.ap.bin + .ap.meta          (raw) DAQ / OneBox / camera / SLEAP .h5
         |                                                        |
-        |  spikesort.run_ks4  (KS4 defaults, n_chan_bin=385,     |  io/npx.read_onebox_bin
+        |  kilosort4.run_ks4  (KS4 defaults, n_chan_bin=385,     |  io/npx.read_onebox_bin
         |   fs = KS4 default 30 kHz, not read from .meta)        |  spikesort.split_trials_from_daq
         v                                                        |   (spike_hz / daq_hz args, not yet
 <bin_stem>_kilosort4/   Phy folder:                              |    on timeseries types)
@@ -124,7 +129,7 @@ timeseries: SpikeTrains --bin/firing_rate--> TimeSeries ---- align() ----> commo
 
 | Flag | Calls |
 | --- | --- |
-| `-kilosort [bin chanmap.json]` | `spikesort.run_ks4` (file dialogs if no args) |
+| `-kilosort [bin chanmap.json]` | `kilosort4.run_ks4` (file dialogs if no args) |
 | `-bombcell ap.bin ap.meta ks_dir` | `spikesort.run_bombcell` |
 | `-brainreg tiff [chanmap.json] [-notrace] [-minsig]` | `register.register_probes` |
 | `-unitmatch ks_dir0 ks_dir1` | `spikesort.prep_raw_unitmatch`, `run_unitmatch` |
@@ -199,7 +204,7 @@ Steps from the review, in order. Status: `todo`, `in progress`, `done`. Mark ite
 | # | Step | Status | Notes |
 | --- | --- | --- | --- |
 | 1 | Fix confirmed bugs, with a regression test each | todo | Checklist below |
-| 2 | Decouple imports; split `requirements.txt` into extras (`sort`, `register`, `gui`) | todo | Also fix `io/npx -> spikesort` dependency and unused/missing requirements |
+| 2 | Decouple imports; split `requirements.txt` into extras (`sort`, `register`, `gui`) | in progress | 2026-12-09: Kilosort code split into `kilosort4.py`, so `spikesort` no longer imports kilosort/tkfilebrowser and `io/npx` imports `run_ks4` lazily. Still todo: vendored UnitMatch at `spikesort` top level, extras split, unused/missing requirements |
 | 3 | Add `io/spikeglx.py` SI adapter; pin `spikeinterface`, `neo`, `probeinterface`; run manifest; gain + geometry test per probe type | todo | |
 | 4 | Build sync as a lab module; validate against TPrime | todo | Extends `Clock.from_sync` |
 | 5 | Leave preprocessing to KS4; log every KS4 setting with output | todo | SI `phase_shift` / bad channels for inspection only |
@@ -260,3 +265,4 @@ The review also lists unverified findings (in `spikesort`, `io/npx`, `io/whitema
 - 2026-12-08: File created from the code at `d8a7518` and the SpikeInterface review's migration plan.
 - 2026-12-08: Added the pynapple review's decision: `[pyn]` bridge in the target state, planned `bridge/pynapple.py` and `Epochs`, and migration steps P1–P6.
 - 2026-12-08: Added the Kilosort4, Bombcell and UnitMatch pinning reviews: pinning and provenance rules in the target state, steps K1–K4, B1–B3, U1–U5, and the UnitMatch shank-detection bug in the step 1 checklist.
+- 2026-12-09: Split the Kilosort interface out of `spikesort.py` into `kilosort4.py` (`run_ks4`, `find_bins_no_ks`, `PROBE_MAP_DIR`), unchanged in behavior. `spikesort` keeps deprecated lazy aliases; `cli` and `io/npx` import `kilosort4` lazily; tkfilebrowser is imported only on the dialog paths. Step 2 now in progress.

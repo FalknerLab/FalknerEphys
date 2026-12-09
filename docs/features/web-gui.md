@@ -28,7 +28,7 @@ Worth carrying forward: the idea of a session/data-folder controller, and file d
 
 | Area | Functions | Notes for GUI |
 |---|---|---|
-| Spike sorting | `spikesort.run_ks4` | Long-running (minutes to hours), GPU optional. Opens tk file dialogs when args are `None`. |
+| Spike sorting | `kilosort4.run_ks4` | Long-running (minutes to hours), GPU optional. Opens tk file dialogs when args are `None`. |
 | Curation | `spikesort.run_bombcell`, `compare_bombcell_manual` | Writes `bombcell/` into the Phy dir. |
 | Unit matching | `spikesort.prep_raw_unitmatch`, `run_unitmatch`, `run_deepunitmatch` | Two sessions in; long-running. |
 | Loading | `spikesort.load_phy` | `as_spiketrains=True` returns `SpikeTrains` (seconds) with unit metadata. |

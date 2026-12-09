@@ -3,8 +3,6 @@ import os
 import numpy as np
 from kilosort.io import save_probe
 
-from falknerephys.spikesort import run_ks4
-
 
 def read_onebox_bin(bin_file, num_chans=3, bytes_per_samp=2):
     print(f'Loading OneBox data from: {bin_file}')
@@ -65,6 +63,7 @@ def process_imec_data(root_dir):
     ap_bin = find_imec_files(root_dir, 'ap')
     ob_bin = find_imec_files(root_dir, 'obx')
     time_vec, ob_data = read_onebox_bin(ob_bin)
+    from falknerephys.kilosort4 import run_ks4  # lazy: keeps io/ from depending on the sorting layer at import
     phy_path = run_ks4(ap_bin)
     return phy_path, ob_data
 

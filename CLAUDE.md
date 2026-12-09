@@ -35,9 +35,9 @@ The pipeline is a set of flat modules under `falknerephys/`. Each stage hands of
    - `io/npx.py`: Neuropixels SpikeGLX/OneBox binaries, `.meta` parsing, and building probe maps from IMRO files.
    - `io/whitematter.py`: White Matter DAQ `.tdms` files, converted to `.h5` and `.yaml` start times.
    - Kilosort channel maps for standard probes live in `io/probe_chan_maps/`.
-2. **Spike sorting and curation** (`spikesort.py`)
-   - `run_ks4` wraps Kilosort4 and writes `<bin_name>_kilosort4/` next to each `.ap.bin`. `find_bins_no_ks` skips bins that already have output.
-   - `run_bombcell` writes a `bombcell/` subfolder inside the Phy dir.
+2. **Spike sorting and curation** (`kilosort4.py`, `spikesort.py`)
+   - `kilosort4.py` is the Kilosort interface. `run_ks4` wraps Kilosort4 and writes `<bin_name>_kilosort4/` next to each `.ap.bin`. `find_bins_no_ks` skips bins that already have output. Only this module (and `io/npx.py`'s `save_probe`) imports `kilosort`; other modules import `kilosort4` inside functions so `load_phy` stays light. `spikesort.run_ks4` still works as a deprecated alias.
+   - `spikesort.run_bombcell` writes a `bombcell/` subfolder inside the Phy dir.
    - `run_unitmatch` / `run_deepunitmatch` track units across two sessions; they wrap `falknerephys/unitmatch.py` (`match_sessions`, any number of sessions), which writes `unitmatch_provenance.json`, `match_prob.npy` and `unit_ids.csv`. `prep_raw_unitmatch` expects SpikeGLX naming: `<fold>/<fold>_g0_t0.imec0.ap.bin` with a `kilosort4/` subfolder.
 3. **Loading spikes**
    - `spikesort.load_phy` is the central loader. It keeps only "good" units, taken from `cluster_group.tsv` or from Bombcell when `use_bombcell=True`, and converts samples to seconds through a `Clock`. You can pass `ephys_hz`/`offset_s`, or a fitted `clock=`.
@@ -141,5 +141,5 @@ In short:
 
 ## Gotchas
 
-- Bundled package files (probe maps, resources, demo data) must be found through paths built from `__file__` (see `spikesort.PROBE_MAP_DIR`), never relative to the CWD. They also need listing in `MANIFEST.in` to ship in a non-editable install.
+- Bundled package files (probe maps, resources, demo data) must be found through paths built from `__file__` (see `kilosort4.PROBE_MAP_DIR`), never relative to the CWD. They also need listing in `MANIFEST.in` to ship in a non-editable install.
 - `load_phy` reads unit metadata from fixed column indices of `cluster_info.tsv`, which Phy writes after manual curation. If the file is missing, the metadata comes back as `None` (or an empty `info`).
