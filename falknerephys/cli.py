@@ -40,7 +40,11 @@ def main():
     require_gpu = args.pop('gpu')
     gui_path, port = args.pop('gui'), args.pop('port')
     if gui_path is not None:
-        from falknerephys.gui import serve
+        from falknerephys.gui import INSTALL_HINT, missing_dependencies, serve
+        missing = missing_dependencies()
+        if missing:  # headless install: say how to add the GUI, without a traceback
+            raise SystemExit(f"The browser GUI isn't installed (missing {', '.join(missing)}). "
+                             f"Add the gui extra: {INSTALL_HINT}")
         serve(gui_path or None, port=port)
         return
     num_args = 0

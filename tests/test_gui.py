@@ -78,6 +78,7 @@ def test_envelope_refuses_big_files_and_digital_columns(tmp_path):
 
 @pytest.fixture
 def client(tmp_path):
+    pytest.importorskip("fastapi", reason="headless install (no gui extra)")
     from fastapi.testclient import TestClient
     from falknerephys.gui.server import create_app
     rec = tmp_path / "rec"

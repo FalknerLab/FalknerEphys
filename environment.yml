@@ -8,7 +8,7 @@ dependencies:
   - pip
   - git
   - pip:
-      - -e .
+      - -e .[gui]   # the lab env includes the browser GUI; a headless install is plain `-e .`
 
 variables:
   # bombcell 0.89 prints an emoji on import, which fails under cp1252 when output is piped.

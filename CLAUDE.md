@@ -13,7 +13,7 @@ python tools/setup_env.py   # creates (or updates) env "FalknerEphys" from envir
 conda activate FalknerEphys
 ```
 
-- Python must be 3.12 (setup.py `>=3.12,<3.13`). Dependencies come from `requirements.txt`, which setup.py reads directly (comment lines skipped). Add new dependencies there, inside the ranges in `docs/reviews/2026-12-09-dependency-audit.md`: notably numpy `<2.5` (brainglobe-atlasapi 3.1) and pandas `<3` (UnitMatch upstream). Planned integrations are extras: `pip install -e .[analysis]` (pynapple), `[all]`. The web GUI's fastapi and uvicorn are core requirements. SpikeInterface and neo are not dependencies (dropped 2026-12-09); `probeinterface==0.5.0` is, for probe geometry only.
+- Python must be 3.12 (setup.py `>=3.12,<3.13`). Dependencies come from `requirements.txt`, which setup.py reads directly (comment lines skipped). Add new dependencies there, inside the ranges in `docs/reviews/2026-12-09-dependency-audit.md`: notably numpy `<2.5` (brainglobe-atlasapi 3.1) and pandas `<3` (UnitMatch upstream). Optional parts are extras: `pip install -e .[gui]` (the browser GUI: fastapi, uvicorn), `.[analysis]` (pynapple, planned), `.[all]`. Never put GUI packages in `requirements.txt`: plain `pip install -e .` is the headless install and must stay free of the web stack. `environment.yml` installs `.[gui]`. SpikeInterface and neo are not dependencies (dropped 2026-12-09); `probeinterface==0.5.0` is, for probe geometry only.
 - `environment.yml` sets `PYTHONUTF8=1` (Bombcell 0.89 crashes on import under cp1252 when output is piped) and `QT_API=pyqt6`.
 - One env does everything, sorting included (decided 2026-12-09; no separate `ks4-sort` env). `tools/setup_env.py` runs `conda env create`/`update` on `environment.yml`, passing pip a torch constraint (`PIP_CONSTRAINT`, `PIP_EXTRA_INDEX_URL`). The build is `torch==2.14.1+cu126` (or `+cu130` for RTX 50xx) on a machine with a usable NVIDIA GPU, else `+cpu`: one torch version lab-wide. Plain `conda env create` still works but gives whatever torch pip picks (CPU-only on Windows). `tools/install_ks4_torch.py` fixes torch in an existing env (`--dry-run`, `--verify`); both scripts share its build rules (`plan_build`).
 - Console entry point `falknerephys` maps to `falknerephys/cli.py:main`:
@@ -21,10 +21,10 @@ conda activate FalknerEphys
   - `falknerephys -bombcell ap.bin ap.meta kilosort_dir`
   - `falknerephys -brainreg histology.tiff [chanmap.json] [-notrace True] [-minsig 350]`
   - `falknerephys -unitmatch ks_dir0 ks_dir1`
-  - `falknerephys -gui [recording_folder] [-port 8765]` starts the browser GUI on localhost.
+  - `falknerephys -gui [recording_folder] [-port 8765]` starts the browser GUI on localhost (needs the `gui` extra; without it, it exits with the install command).
   - With no flags, it prints `resources/version.txt`.
 - Demos: `from falknerephys.demos import wm_import_demo; wm_import_demo.run_demo()` uses bundled data in `demos/wm/`. This is a **legacy** White Matter example. That recording system is no longer used in the lab, so don't treat it as the typical data layout (see below).
-- Tests (pytest) live in `tests/`. They currently cover `timeseries.py`, `rawview.py` and the web GUI's API and jobs, `io.spikes.load_phy` (against a synthetic Phy folder), `unitmatch.py`, and Kilosort4 device selection plus the torch installer and `setup_env.py` (with simulated GPUs and conda). Run with `python -m pytest tests` or a single test with `python -m pytest tests/test_timeseries.py::test_align_mixed_streams_shared_clock`. For untested modules, check changes by running them on synthetic data. `modeling.py` has simulators (`circ_random_walk`, `generate_spikes_from_behavior`, `simulate_decomp`).
+- Tests (pytest) live in `tests/`. They currently cover `timeseries.py`, `rawview.py` and the web GUI's API and jobs, the GUI/library split (`test_gui_split.py`), `io.spikes.load_phy` (against a synthetic Phy folder), `unitmatch.py`, and Kilosort4 device selection plus the torch installer and `setup_env.py` (with simulated GPUs and conda). Run with `python -m pytest tests` or a single test with `python -m pytest tests/test_timeseries.py::test_align_mixed_streams_shared_clock`. For untested modules, check changes by running them on synthetic data. `tests/test_real_data.py` runs on the real example clip (below) and skips where it isn't present. `modeling.py` has simulators (`circ_random_walk`, `generate_spikes_from_behavior`, `simulate_decomp`).
 - Run Python from the `FalknerEphys` conda env (activate it, or call `<conda_root>/envs/FalknerEphys/python`). The base env lacks kilosort and other dependencies.
 
 ## Architecture
@@ -62,7 +62,12 @@ The pipeline is a set of flat modules under `falknerephys/`. Each stage hands of
 7. **Plotting and GUI**
    - `plotting.py` holds matplotlib helpers; `fempl_style` is the lab style.
    - `rawview.py`: raw-data views for inspection (`filter_window`, `minmax_columns`, `envelope`), used by the GUI.
-   - `gui/` is the browser GUI (FastAPI server + plain HTML/JS in `gui/static/`, one tab per pipeline stage). The library stays pure Python; the server only calls public library functions, and long steps run as subprocess jobs listed in `gui/tasks.py`. Read `docs/features/web-gui.md` before doing GUI work, and keep it updated as decisions are made.
+   - `gui/` is the browser GUI (FastAPI server + plain HTML/JS in `gui/static/`, one tab per pipeline stage), and it is optional. Read `docs/features/web-gui.md` before doing GUI work, and keep it updated as decisions are made.
+   - **Front end / back end split (hard rule).** Front end (`gui/static/`, presentation only) -> JSON over HTTP (`/api/...`) -> server (`gui/*.py`, thin) -> public library functions. Dependencies point down only:
+     - No library module imports `falknerephys.gui`, fastapi, uvicorn, starlette or pydantic. Only `cli.py` reaches `gui/`, inside `main()`.
+     - The server calls only public library names. A new GUI feature starts as a plain library function, then gets one endpoint or one `gui/tasks.py` line. Long steps run as subprocess jobs.
+     - JS does no analysis, reads no files, and calls only `/api/` through its one `api()` helper.
+     - `tests/test_gui_split.py` checks all of this, including that the core and the CLI import with fastapi/uvicorn blocked (headless install).
 
 ### Multi-rate time alignment (core concern)
 
@@ -101,7 +106,9 @@ When designing new pipelines, treat alignment as a first-class, reusable compone
 
 ### Example data
 
-The White Matter demo (`demos/wm/`, `io/whitematter.py`) is useful as a reference for multi-stream design: DAQ `.h5`, SLEAP `.h5`, and Phy output in one folder. It is not representative of current lab data, which is Neuropixels via SpikeGLX/OneBox. A better, current example is still needed.
+- **Current example: `example0`**, a 62 s clip of a real recording (since 2026-12-10, replacing a 32 min, 44.5 GB one): NP2013 4-shank `.ap.bin`/`.ap.meta` (1.4 GB, Quad-base headstage, `imMaxInt` 2048) + OneBox `obx0`, SpikeGLX output as written, unsorted. Not in git. On the lab machine at `D:\ephys_demo_data\example0`; elsewhere set `FALKNEREPHYS_EXAMPLE_DATA`. `tests/test_real_data.py` uses it, taking expected values from its `.meta`.
+  - It was recorded with sync disabled (`syncSourceIdx=0`), so it can't test sync alignment. There is no sorting of it yet.
+- The White Matter demo (`demos/wm/`, `io/whitematter.py`) is legacy but still a reference for multi-stream design: DAQ `.h5`, SLEAP `.h5`, and Phy output in one folder. It is not representative of current lab data.
 
 ### Recording format
 

@@ -1,0 +1,102 @@
+"""
+Checks on a short real recording: the lab's example clip, ``example0`` (62 s, NP2013 4-shank on a
+Quad-base headstage + OneBox, SpikeGLX output as written, not sorted).
+
+The clip is not in git (1.4 GB). Tests look for it at ``$FALKNEREPHYS_EXAMPLE_DATA``, else at
+``D:\\ephys_demo_data\\example0`` (lab machine), and skip if it isn't there.
+
+Expected values come from the clip's own ``.meta`` files, not from the code under test. This clip
+was recorded with sync disabled (``syncSourceIdx=0``: the SY bit is constant), so it can't check
+sync fitting; that still needs a clip with sync pulses.
+"""
+import os
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+DEFAULT = Path(r"D:\ephys_demo_data\example0")
+ROOT = Path(os.environ.get("FALKNEREPHYS_EXAMPLE_DATA", DEFAULT))
+pytestmark = pytest.mark.skipif(not (ROOT / "DAE012_Day24_test_g0_imec0").is_dir(),
+                                reason=f"example clip not found at {ROOT} (set FALKNEREPHYS_EXAMPLE_DATA)")
+
+AP = "imec0.ap"
+OBX = "obx0"
+
+
+@pytest.fixture(scope="module")
+def streams():
+    from falknerephys.io.spikeglx import find_streams
+    return find_streams(ROOT)
+
+
+def test_discovery_finds_probe_and_onebox_and_no_sorting(streams):
+    from falknerephys.io.recording import check_bin, find_sortings
+    assert set(streams) == {AP, OBX}
+    ap, ob = streams[AP], streams[OBX]
+    assert (ap.kind, ob.kind) == ("imec", "obx")
+    assert check_bin(ap.bin_path) == (1862300, 385)  # fileSizeBytes / (2 * nSavedChans)
+    assert find_sortings(ROOT) == []
+    # Duration from the sample count agrees with SpikeGLX's fileTimeSecs.
+    for s in (ap, ob):
+        assert s.n_samples / s.fs == pytest.approx(float(s.meta["fileTimeSecs"]), abs=1e-3)
+
+
+def test_gains_match_the_meta(streams):
+    ap, ob = streams[AP], streams[OBX]
+    # NP2013 on this headstage: imAiRangeMax 0.62 V, imMaxInt 2048, imChan0apGain 100.
+    assert ap.units == "uV" and ap.fs == 30000.0
+    assert ap.groups["ap"] == slice(0, 384) and ap.groups["sy"] == slice(384, 385)
+    np.testing.assert_allclose(ap.conversion[:384], 0.62 / 2048 / 100 * 1e6)
+    assert np.isnan(ap.conversion[384])  # SY is a digital word, not a voltage
+    # OneBox: obAiRangeMax 5 V over int16, at the OneBox's own rate.
+    assert ob.units == "V" and ob.fs == 30303.0
+    assert ob.conversion[0] == pytest.approx(5 / 32768)
+
+
+def test_probe_geometry_and_ks4_map(streams):
+    from falknerephys.io.probe import channel_positions, ks4_probe
+    pos, shanks = channel_positions(streams[AP].meta_path)
+    assert pos.shape == (384, 2) and sorted(set(shanks)) == [0, 1, 2, 3]
+    p = ks4_probe(streams[AP].meta_path)
+    assert p["n_chan"] == 384 and len(p["chanMap"]) == 384
+    assert sorted(set(p["kcoords"])) == [0, 1, 2, 3]
+
+
+def test_no_sync_pulses_in_this_clip(streams):
+    from falknerephys.io.sync import sync_edges
+    assert streams[AP].meta["syncSourceIdx"] == "0"
+    for s in streams.values():
+        edges = sync_edges(s)
+        assert edges is None or len(edges) == 0
+
+
+def test_raw_views_for_the_gui(streams):
+    from falknerephys import rawview
+    ap, ob = streams[AP], streams[OBX]
+    t = time.perf_counter()
+    ts = rawview.filter_window(ap, 10.0, 11.0, channels=list(range(32)))
+    elapsed = time.perf_counter() - t
+    assert ts.data.shape == (30000, 32) and ts.t0 == pytest.approx(10.0)
+    assert np.isfinite(ts.data).all()
+    noise = np.median(np.abs(ts.data), axis=0) / 0.6745  # robust noise per channel, µV
+    assert np.all((noise > 1) & (noise < 200)), noise
+    assert elapsed < 10, f"1 s x 32 channels took {elapsed:.1f} s"
+    lo, hi = rawview.minmax_columns(ts.data, 800)
+    assert lo.shape == hi.shape == (800, 32) and np.all(lo <= hi)
+    tt, lo, hi = rawview.envelope(ob, 0, n_bins=100)
+    assert len(tt) == 100 and np.all(lo <= hi) and np.abs(hi).max() < 5
+
+
+def test_gui_api_on_the_clip():
+    pytest.importorskip("fastapi", reason="headless install (no gui extra)")
+    from fastapi.testclient import TestClient
+    from falknerephys.gui.server import create_app
+    c = TestClient(create_app(default_path=ROOT))
+    info = c.get("/api/recording", params={"path": str(ROOT)}).json()
+    assert {s["name"] for s in info["streams"]} == {AP, OBX}
+    assert info["probes"][AP]["n_shanks"] == 4
+    tr = c.get("/api/traces", params={"path": str(ROOT), "stream": AP, "t_start": 30, "t_end": 30.5,
+                                      "channels": ",".join(map(str, range(0, 64, 2))), "width": 500}).json()
+    assert len(tr["lo"]) == 32 and len(tr["lo"][0]) == 500

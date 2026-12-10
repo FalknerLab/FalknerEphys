@@ -13,7 +13,15 @@ conda activate FalknerEphys
 
 `setup_env.py` creates the `FalknerEphys` env (or updates it) with the right torch for the machine: CUDA if there's an NVIDIA GPU, otherwise CPU. Re-run it after pulling changes to `environment.yml` or `requirements.txt`.
 
-**Into another env (Python 3.12):** `pip install git+https://github.com/FalknerLab/FalknerEphys.git`, then `python tools/install_ks4_torch.py` from a clone of this repo to get GPU torch.
+The lab env includes the browser GUI (`falknerephys -gui`).
+
+**Into another env (Python 3.12):** `pip install "falknerephys[gui] @ git+https://github.com/FalknerLab/FalknerEphys.git"`, then `python tools/install_ks4_torch.py` from a clone of this repo to get GPU torch.
+
+**Headless (no GUI):** leave out `[gui]`: `pip install git+https://github.com/FalknerLab/FalknerEphys.git` (or `pip install -e .` in a clone). You get the whole library and command line, without the GUI's web server packages. Add the GUI later with `pip install -e ".[gui]"`.
+
+# Browser GUI
+
+`falknerephys -gui "your_recording_folder"` opens the GUI in your browser (served on this machine only). The GUI is a front end over the same Python functions the scripts and command line use; it needs the `[gui]` extra.
 
 # Running command line functions
 
