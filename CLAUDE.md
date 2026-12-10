@@ -37,11 +37,11 @@ The pipeline is a set of flat modules under `falknerephys/`. Each stage hands of
    - `io/whitematter.py`: White Matter DAQ `.tdms` files, converted to `.h5` and `.yaml` start times.
    - Kilosort channel maps for standard probes live in `io/probe_chan_maps/`.
 2. **Spike sorting and curation** (`kilosort4.py`, `spikesort.py`)
-   - `kilosort4.py` is the Kilosort interface. `run_ks4` wraps Kilosort4 and writes `<bin_name>_kilosort4/` next to each `.ap.bin`. `find_bins_no_ks` skips bins that already have output. Only this module (and `io/npx.py`'s `save_probe`) imports `kilosort`; other modules import `kilosort4` inside functions so `load_phy` stays light. `spikesort.run_ks4` still works as a deprecated alias.
+   - `kilosort4.py` is the Kilosort interface. `run_ks4` wraps Kilosort4 and writes `<stem>.imec<N>_kilosort4/` next to each `.ap.bin` (`ks4_out_dir`; before 2026-12-09 the `.imec<N>` was dropped, so flat two-probe folders clashed). `find_bins_no_ks` skips bins that already have a sorting, judged per probe by `is_sorted` (old names count). Only this module (and `io/npx.py`'s `save_probe`) imports `kilosort`; other modules import `kilosort4` inside functions so `load_phy` stays light. `spikesort.run_ks4` still works as a deprecated alias.
    - `run_ks4` picks its device with `select_device`: the CUDA GPU with the most free memory. With no usable GPU it sorts on the CPU, so CPU-only lab machines work as they are, but it warns with the cause (e.g. NVIDIA GPU but CPU-only torch) and the fix. `require_gpu=True` (CLI `-gpu`) raises instead. Never let it fall back to the CPU silently, as Kilosort does on its own.
+   - After each sort `run_ks4` saves the probe's sync pulse times into the Phy folder (`sync_rising_samples.npy`, via `io/sync.py`), so spikes can be aligned to DAQ signals after the raw `.ap.bin` is deleted.
    - `spikesort.run_bombcell` writes a `bombcell/` subfolder inside the Phy dir.
-   - `run_unitmatch` / `run_deepunitmatch` track units across two sessions; they wrap `falknerephys/unitmatch.py` (`match_sessions`, any number of sessions), which writes `unitmatch_provenance.json`, `match_prob.npy` and `unit_ids.csv`. `prep_raw_unitmatch` expects SpikeGLX naming: `<fold>/<fold>_g0_t0.imec0.ap.bin` with a `kilosort4/` subfolder.
-3. **Loading spikes**
+   - `run_unitmatch` / `run_deepunitmatch` track units across two sessions; they wrap `falknerephys/unitmatch.py` (`match_sessions`, any number of sessions), which writes `unitmatch_provenance.json`, `match_prob.npy` and `unit_ids.csv`. `prep_raw_unitmatch` and `match_sessions` take Phy folders (or a recording folder holding exactly one) and find the raw `.ap.bin`/`.ap.meta` next to the Phy folder with `io/recording.py`, any run name.3. **Loading spikes**
    - `spikesort.load_phy` is the central loader. It keeps only "good" units, taken from `cluster_group.tsv` or from Bombcell when `use_bombcell=True`, and converts samples to seconds through a `Clock`. You can pass `ephys_hz`/`offset_s`, or a fitted `clock=`.
    - `as_spiketrains=True` returns a `SpikeTrains` with per-unit `info` (amp, depth, shank, channel). The default legacy return is `(unit_dict, amps, depths, shanks, chans)`, where `unit_dict` is `{unit_id_str: spike_times_s}`.
 4. **Rate conversion**
@@ -96,6 +96,10 @@ When designing new pipelines, treat alignment as a first-class, reusable compone
 ### Example data
 
 The White Matter demo (`demos/wm/`, `io/whitematter.py`) is useful as a reference for multi-stream design: DAQ `.h5`, SLEAP `.h5`, and Phy output in one folder. It is not representative of current lab data, which is Neuropixels via SpikeGLX/OneBox. A better, current example is still needed.
+
+### Recording format
+
+`docs/features/recording-format.md` is the spec for what a recording looks like on disk before import: SpikeGLX output as written, raw or sorted-only (Phy folder + `.ap.meta`), with optional DAQ, behavior and `recording.yaml`; import writes no files into the recording folder. Read it before changing file discovery or loaders. `io/recording.py` implements its discovery rules; find files through it, never by a fixed run name (`_g0_t0`) or sorting folder name.
 
 ### Vendored code
 

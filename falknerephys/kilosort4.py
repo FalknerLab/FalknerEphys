@@ -1,6 +1,7 @@
 """Interface to Kilosort4: run the sorter and find recordings that still need sorting.
 
-Results are written as a Phy folder, ``<bin_stem>_kilosort4/``, next to each ``.ap.bin``.
+Results are written as a Phy folder, ``<bin_stem>_kilosort4/`` (``ks4_out_dir``), next to each ``.ap.bin``, together
+with the probe's sync pulse times (``io.sync.SYNC_FILE``) so the spikes can be aligned later.
 Downstream stages (``spikesort.load_phy``, ``run_bombcell``, UnitMatch) read that folder
 from disk. See ``docs/reviews/2026-12-08-kilosort4-pinning.md`` before changing this module
 or bumping the Kilosort pin.
@@ -9,11 +10,15 @@ import glob
 import os
 import shutil
 import warnings
+from pathlib import Path
 
 import numpy as np
 import torch
 from kilosort import run_kilosort
 from kilosort.io import load_probe, save_to_phy
+
+from falknerephys.io.recording import is_sorting, probe_files_for_sorting
+from falknerephys.io.sync import save_sync_edges
 
 PROBE_MAP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'io', 'probe_chan_maps')
 
@@ -129,7 +134,7 @@ def _why_no_cuda():
 def run_ks4(imec_data_paths=None, npx_probe=None, probe_name=None, bad_channels=None, n_chans=None,
            batch_size=60000, num_blocks=5, device='auto', require_gpu=False):
     """
-    Sort each ``.ap.bin`` with Kilosort4 into ``<bin_stem>_kilosort4/`` next to it.
+    Sort each ``.ap.bin`` with Kilosort4 into ``<bin_stem>_kilosort4/`` next to it (:func:`ks4_out_dir`).
 
     ``device`` and ``require_gpu`` go to :func:`select_device`: by default this uses the GPU
     when there is one and the CPU, with a warning, otherwise. The device is chosen before
@@ -181,25 +186,66 @@ def run_ks4(imec_data_paths=None, npx_probe=None, probe_name=None, bad_channels=
 
     phy_results = []
     for f in imec_data_paths:
-        f_split = os.path.split(f)
-        out_dir = os.path.join(f_split[0], f_split[1].split('.')[0] + '_kilosort4')
+        out_dir = ks4_out_dir(f)
         print(f"Run ks on {f} --> save to {out_dir}")
         ks_out = run_kilosort(settings, probe=probe, probe_name=probe_name, filename=f, results_dir=out_dir,
                               do_CAR=True, save_extra_vars=True, save_preprocessed_copy=False, bad_channels=bad_channels,
                               verbose_console=True, clear_cache=True, device=dev)
         ops, st, clu, tF, Wall, similat_templates, is_ref, est_contam_rate, kept_spikes = ks_out[:]
         phy_res = save_to_phy(st, clu, tF, Wall, probe, ops, 0, results_dir=out_dir)
+        try:  # keeps the probe's sync pulses with the sorting (docs/features/recording-format.md)
+            save_sync_edges(f, out_dir)
+        except (OSError, ValueError, KeyError) as e:  # the sort is saved; don't stop a batch over this
+            warnings.warn(f"Sorted {f}, but could not save its sync edges ({type(e).__name__}: {e}). Fix the "
+                          f"cause, then run falknerephys.io.sync.save_sync_edges({f!r}, {out_dir!r}).",
+                          stacklevel=2)
         phy_results.append(phy_res)
     return phy_results
 
 
+def ks4_out_dir(bin_path):
+    """
+    Phy folder ``run_ks4`` writes for a binary: its full name minus ``.ap.bin``, plus
+    ``_kilosort4``, next to it (``run_g0_t0.imec0.ap.bin`` -> ``run_g0_t0.imec0_kilosort4/``).
+
+    Keeping ``.imec<N>`` makes the name unique per probe, so probes saved in one folder don't
+    overwrite each other's sorting (before 2026-12-09 it was ``run_g0_t0_kilosort4/``).
+    """
+    folder, name = os.path.split(str(bin_path))
+    for suffix in ('.ap.bin', '.bin'):
+        if name.endswith(suffix):
+            name = name[:-len(suffix)]
+            break
+    return os.path.join(folder, name + '_kilosort4')
+
+
+def is_sorted(bin_path):
+    """
+    Whether a Phy folder next to ``bin_path`` was sorted from it, judged like
+    ``io.recording.probe_files_for_sorting``: by ``params.py`` or the folder name, so sortings
+    under the old shared name count too. A folder without ``spike_times.npy`` (a sort that
+    crashed) does not. A sorting whose probe can't be told warns and doesn't count, so the
+    binary is sorted again rather than silently skipped.
+    """
+    bin_path = Path(bin_path).resolve()
+    for d in sorted(bin_path.parent.iterdir()):
+        if not is_sorting(d):
+            continue
+        try:
+            ap_bin, _ = probe_files_for_sorting(d)
+        except ValueError as e:
+            warnings.warn(f"Can't tell which probe {d} belongs to, so it isn't counted as a sorting of "
+                          f"{bin_path.name}: {e}", stacklevel=2)
+            continue
+        if ap_bin is not None and ap_bin.resolve() == bin_path:
+            return True
+    return False
+
+
 def find_bins_no_ks(root_dirs):
+    """Every ``.ap.bin`` under ``root_dirs`` (recursively) that has no sorting yet (:func:`is_sorted`)."""
     bins_to_run = []
     for f in root_dirs:
-        bin_paths = glob.glob(os.path.join(f, '**/*.ap.bin'), recursive=True)
-        for b in bin_paths:
-            ap_root = os.path.split(b)[0]
-            ks_path = glob.glob(os.path.join(ap_root, '*kilosort4'))
-            if len(ks_path) == 0:
-                bins_to_run.append(b)
+        bin_paths = sorted(glob.glob(os.path.join(f, '**/*.ap.bin'), recursive=True))
+        bins_to_run += [b for b in bin_paths if not is_sorted(b)]
     return bins_to_run

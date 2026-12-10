@@ -58,6 +58,7 @@ def write_session(fold, waves, cluster_ids, pos):
     ks = os.path.join(fold, "kilosort4")
     os.makedirs(os.path.join(ks, "RawWaveforms"))
     np.save(os.path.join(ks, "channel_positions.npy"), pos)
+    np.save(os.path.join(ks, "spike_times.npy"), np.arange(10, dtype=np.uint64))  # marks a Phy folder
     for cid, w in zip(cluster_ids, waves):
         np.save(os.path.join(ks, "RawWaveforms", f"Unit{cid}_RawSpikes.npy"), w)
     with open(os.path.join(ks, "cluster_group.tsv"), "w") as f:

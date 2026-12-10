@@ -24,6 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
+from falknerephys.io.recording import find_sorting, probe_files_for_sorting, read_meta
 import falknerephys.vendor.unitmatch as vum
 import falknerephys.vendor.unitmatch.UnitMatchPy.assign_unique_id as aid
 import falknerephys.vendor.unitmatch.UnitMatchPy.bayes_functions as bf
@@ -57,9 +58,10 @@ def probe_geometry(channel_pos, param):
     return util.get_probe_geometry(channel_pos[0], param)
 
 
-def load_sessions(folds, only_good=True, use_bombcell=False, ks_subdir="kilosort4", param=None):
+def load_sessions(folds, only_good=True, use_bombcell=False, param=None):
     """
-    Load RawWaveforms and good units for each session folder (``<fold>/<ks_subdir>``).
+    Load RawWaveforms and good units for each session. Each fold is a Phy folder, or a recording
+    folder holding exactly one (``io.recording.find_sorting``).
 
     Returns (waveform, channel_pos, session_id, session_switch, within_session, good_units,
     param, unit_label_paths).
@@ -71,7 +73,7 @@ def load_sessions(folds, only_good=True, use_bombcell=False, ks_subdir="kilosort
     param = default_params.get_default_param(param=param)
     param["waveidx"] = np.asarray(param["waveidx"]).astype(int)
 
-    ks_dirs = [os.path.join(f, ks_subdir) for f in folds]
+    ks_dirs = [str(find_sorting(f)) for f in folds]
     param["KS_dirs"] = ks_dirs
     wave_paths, unit_label_paths, channel_pos = util.paths_from_KS(ks_dirs)
     if not use_bombcell:
@@ -93,15 +95,15 @@ def load_sessions(folds, only_good=True, use_bombcell=False, ks_subdir="kilosort
 # --------------------------------------------------------------------------------------- matching
 
 def match_sessions(folds, out_dir=None, use_dum=True, model=None, thresh=None, only_good=True,
-                   use_bombcell=False, device="cpu", tmp_dir=None, param=None, ks_subdir="kilosort4"):
+                   use_bombcell=False, device="cpu", tmp_dir=None, param=None):
     """
     Match units across sessions and write provenance, probabilities and UIDs to ``out_dir``.
 
     Parameters
     ----------
     folds : list of str
-        Session folders, in chronological order, each with a ``kilosort4/`` subfolder holding
-        ``RawWaveforms/`` (from ``spikesort.prep_raw_unitmatch``).
+        Sessions in chronological order: each a Phy folder holding ``RawWaveforms/`` (from
+        ``spikesort.prep_raw_unitmatch``), or a recording folder holding exactly one Phy folder.
     out_dir : str, optional
         Where to write results. Default ``<folds[0]>/unitmatch``.
     use_dum : bool
@@ -128,7 +130,7 @@ def match_sessions(folds, out_dir=None, use_dum=True, model=None, thresh=None, o
     param = dict(param or {})
     param["match_threshold"] = thresh
     waveform, channel_pos, session_id, session_switch, within_session, good_units, param, label_paths = \
-        load_sessions(folds, only_good=only_good, use_bombcell=use_bombcell, ks_subdir=ks_subdir, param=param)
+        load_sessions(folds, only_good=only_good, use_bombcell=use_bombcell, param=param)
 
     model_info = None
     extra = {}
@@ -220,18 +222,17 @@ def _hash_or_none(path):
     return _sha256(path) if path and os.path.isfile(path) else None
 
 
-def _read_meta(fold):
-    """fileSizeBytes / nSavedChans from the SpikeGLX .ap.meta next to the session, if found."""
-    name = os.path.basename(os.path.normpath(fold))
-    meta = os.path.join(fold, name + "_g0_t0.imec0.ap.meta")
-    if not os.path.isfile(meta):
+def _read_meta(ks_dir):
+    """Key fields of the SpikeGLX .ap.meta the Phy folder was sorted from, if found."""
+    try:
+        _, meta = probe_files_for_sorting(ks_dir)
+    except ValueError as e:  # ambiguous or inconsistent raw files: record why, keep the results
+        return {"error": str(e)}
+    if meta is None:
         return None
-    out = {"path": meta}
-    with open(meta) as f:
-        for line in f:
-            k, _, v = line.strip().partition("=")
-            if k in ("fileSizeBytes", "nSavedChans", "imRoFile", "imDatPrb_type"):
-                out[k] = v
+    md = read_meta(meta)
+    out = {"path": str(meta)}
+    out.update({k: md[k] for k in ("fileSizeBytes", "nSavedChans", "imRoFile", "imDatPrb_type") if k in md})
     return out
 
 
@@ -280,7 +281,7 @@ def _write_provenance(out_dir, folds, label_paths, param, model_info, device, us
             "unit_label_file": label_path,
             "unit_label_sha256": _hash_or_none(label_path),
             "channel_positions_sha256": _hash_or_none(os.path.join(ks_dir, "channel_positions.npy")),
-            "meta": _read_meta(fold),
+            "meta": _read_meta(ks_dir),
             "extraction": json.load(open(extraction)) if os.path.isfile(extraction) else None,
         })
 

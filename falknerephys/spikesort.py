@@ -152,17 +152,27 @@ def _write_extraction_params(ks_dir, sample_amount, spike_width, samples_before,
 
 
 def prep_raw_unitmatch(folds, only_good = True):
-    # List of paths to a KS directory, can pass paths
+    """
+    Extract average raw waveforms for UnitMatch into ``<phy>/RawWaveforms/`` for each session.
+
+    Each entry of ``folds`` is a Phy folder or a recording folder holding exactly one sorting
+    (see ``docs/features/recording-format.md``). The raw ``.ap.bin`` and ``.ap.meta`` are the
+    ones next to the Phy folder; any SpikeGLX run name works. All sessions are checked before
+    any extraction starts, so a sorted-only session (no ``.ap.bin``) fails up front.
+    """
+    from falknerephys.io.recording import find_sorting, probe_files_for_sorting
     KS_dirs = []
     data_paths = []
     meta_paths = []
     for f in folds:
-        fold_name = os.path.split(f)[-1]
-        bin_name = os.path.join(f, fold_name + '_g0_t0.imec0.ap.bin')
-        meta_name = os.path.join(f, fold_name + '_g0_t0.imec0.ap.meta')
-        data_paths.append(bin_name)
-        meta_paths.append(meta_name)
-        KS_dirs.append(os.path.join(f, 'kilosort4'))
+        ks_dir = find_sorting(f)
+        ap_bin, ap_meta = probe_files_for_sorting(ks_dir)
+        if ap_bin is None:
+            raise FileNotFoundError(f"UnitMatch needs the raw .ap.bin next to {ks_dir} to extract waveforms, "
+                                    f"but there is none (found .meta: {ap_meta})")
+        data_paths.append(str(ap_bin))
+        meta_paths.append(str(ap_meta))
+        KS_dirs.append(str(ks_dir))
 
     # Set Up Parameters
     sample_amount = 1000  # for both CV, at least 500 per CV
