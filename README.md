@@ -6,9 +6,11 @@ Analysis code for chronic silicon probe recordings performed in Falkner Lab
 
 `git clone https://github.com/FalknerLab/FalknerEphys.git`
 
-2. In IDE terminal build environment with environment.yml file
+2. In a terminal where conda works (e.g. the Anaconda/Miniconda prompt), from the repo folder, build the environment
 
-`conda env create --file environment.yml`
+`python tools/setup_env.py`
+
+This creates the FalknerEphys env from environment.yml (or updates it if it exists). On a machine with an NVIDIA GPU it installs the CUDA build of torch that fits the GPU and driver, so Kilosort sorts on the GPU; otherwise the CPU build. Use `--dry-run` to see the plan first.
 
 3. In IDE, set project interpreter to FalknerEphys
 
@@ -36,11 +38,7 @@ This will run BC curration on the given folder and save output there
 
 ### _Kilosort_
 
-**NOTE: If you want to use GPU, you must run the following in your environment**
-
-`pip uninstall torch`
-
-`pip3 install torch --index-url https://download.pytorch.org/whl/cu118`
+Kilosort uses an NVIDIA GPU when there is one and the CPU (much slower, with a warning) otherwise. An env built with `tools/setup_env.py` already has the right torch. For any other env, run `python tools/install_ks4_torch.py` inside it; `--verify` checks the current install. Add `-gpu` to fail instead of sorting on the CPU.
 
 Run kilosort4 on a given .bin and channel map using default settings
 

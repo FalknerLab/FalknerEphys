@@ -32,8 +32,11 @@ def main():
         else:
             n_args = len(mv)
         parser.add_argument(f, nargs=n_args, default=d, metavar=mv, help=msg)
+    parser.add_argument('-gpu', action='store_true',
+                        help='With -kilosort: fail if there is no usable GPU, instead of sorting on the CPU')
 
     args = vars(parser.parse_args())
+    require_gpu = args.pop('gpu')
     num_args = 0
     for k, d in zip(args.keys(), defaults):
         if args[k] != d:
@@ -55,9 +58,9 @@ def main():
     if args['kilosort'] is not None:
         from falknerephys.kilosort4 import run_ks4
         if len(args['kilosort']) == 2:
-            run_ks4(args['kilosort'][0], args['kilosort'][1])
+            run_ks4(args['kilosort'][0], args['kilosort'][1], require_gpu=require_gpu)
         elif len(args['kilosort']) == 0:
-            run_ks4()
+            run_ks4(require_gpu=require_gpu)
         else:
             print('Wrong number of arguments for -kilosort. Requires 0 or 2')
 

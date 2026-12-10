@@ -9,13 +9,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Environment & commands
 
 ```bash
-conda env create --file environment.yml   # creates env "FalknerEphys", installs package with `pip install -e .`
+python tools/setup_env.py   # creates (or updates) env "FalknerEphys" from environment.yml, with the right torch build
 conda activate FalknerEphys
 ```
 
 - Python must be 3.12 (setup.py `>=3.12,<3.13`). Dependencies come from `requirements.txt`, which setup.py reads directly (comment lines skipped). Add new dependencies there, inside the ranges in `docs/reviews/2026-12-09-dependency-audit.md`: notably numpy `<2.5` (brainglobe-atlasapi 3.1) and pandas `<3` (UnitMatch upstream). Planned integrations are extras: `pip install -e .[si]`, `[analysis]` (pynapple), `[gui]`, `[all]`.
 - `environment.yml` sets `PYTHONUTF8=1` (Bombcell 0.89 crashes on import under cp1252 when output is piped) and `QT_API=pyqt6`.
-- For GPU Kilosort, use a separate env and install CUDA torch from the matching index: `pip install torch==2.14.1 --index-url https://download.pytorch.org/whl/cu126` (or cu130; torch 2.15.0 exists only as cu132 for Python 3.12).
+- One env does everything, sorting included (decided 2026-12-09; no separate `ks4-sort` env). `tools/setup_env.py` runs `conda env create`/`update` on `environment.yml`, passing pip a torch constraint (`PIP_CONSTRAINT`, `PIP_EXTRA_INDEX_URL`). The build is `torch==2.14.1+cu126` (or `+cu130` for RTX 50xx) on a machine with a usable NVIDIA GPU, else `+cpu`: one torch version lab-wide. Plain `conda env create` still works but gives whatever torch pip picks (CPU-only on Windows). `tools/install_ks4_torch.py` fixes torch in an existing env (`--dry-run`, `--verify`); both scripts share its build rules (`plan_build`).
 - Console entry point `falknerephys` maps to `falknerephys/cli.py:main`:
   - `falknerephys -kilosort [bin_path chanmap.json]` (no args opens folder/file dialogs for batch runs)
   - `falknerephys -bombcell ap.bin ap.meta kilosort_dir`
@@ -23,7 +23,7 @@ conda activate FalknerEphys
   - `falknerephys -unitmatch ks_dir0 ks_dir1`
   - With no flags, it prints `resources/version.txt`.
 - Demos: `from falknerephys.demos import wm_import_demo; wm_import_demo.run_demo()` uses bundled data in `demos/wm/`. This is a **legacy** White Matter example. That recording system is no longer used in the lab, so don't treat it as the typical data layout (see below).
-- Tests (pytest) live in `tests/`. They currently cover `timeseries.py` and `spikesort.load_phy`, the latter against a synthetic Phy folder. Run with `python -m pytest tests` or a single test with `python -m pytest tests/test_timeseries.py::test_align_mixed_streams_shared_clock`. For untested modules, check changes by running them on synthetic data. `modeling.py` has simulators (`circ_random_walk`, `generate_spikes_from_behavior`, `simulate_decomp`).
+- Tests (pytest) live in `tests/`. They currently cover `timeseries.py`, `spikesort.load_phy` (against a synthetic Phy folder), `unitmatch.py`, and Kilosort4 device selection plus the torch installer and `setup_env.py` (with simulated GPUs and conda). Run with `python -m pytest tests` or a single test with `python -m pytest tests/test_timeseries.py::test_align_mixed_streams_shared_clock`. For untested modules, check changes by running them on synthetic data. `modeling.py` has simulators (`circ_random_walk`, `generate_spikes_from_behavior`, `simulate_decomp`).
 - Run Python from the `FalknerEphys` conda env (activate it, or call `<conda_root>/envs/FalknerEphys/python`). The base env lacks kilosort and other dependencies.
 
 ## Architecture
@@ -38,6 +38,7 @@ The pipeline is a set of flat modules under `falknerephys/`. Each stage hands of
    - Kilosort channel maps for standard probes live in `io/probe_chan_maps/`.
 2. **Spike sorting and curation** (`kilosort4.py`, `spikesort.py`)
    - `kilosort4.py` is the Kilosort interface. `run_ks4` wraps Kilosort4 and writes `<bin_name>_kilosort4/` next to each `.ap.bin`. `find_bins_no_ks` skips bins that already have output. Only this module (and `io/npx.py`'s `save_probe`) imports `kilosort`; other modules import `kilosort4` inside functions so `load_phy` stays light. `spikesort.run_ks4` still works as a deprecated alias.
+   - `run_ks4` picks its device with `select_device`: the CUDA GPU with the most free memory. With no usable GPU it sorts on the CPU, so CPU-only lab machines work as they are, but it warns with the cause (e.g. NVIDIA GPU but CPU-only torch) and the fix. `require_gpu=True` (CLI `-gpu`) raises instead. Never let it fall back to the CPU silently, as Kilosort does on its own.
    - `spikesort.run_bombcell` writes a `bombcell/` subfolder inside the Phy dir.
    - `run_unitmatch` / `run_deepunitmatch` track units across two sessions; they wrap `falknerephys/unitmatch.py` (`match_sessions`, any number of sessions), which writes `unitmatch_provenance.json`, `match_prob.npy` and `unit_ids.csv`. `prep_raw_unitmatch` expects SpikeGLX naming: `<fold>/<fold>_g0_t0.imec0.ap.bin` with a `kilosort4/` subfolder.
 3. **Loading spikes**

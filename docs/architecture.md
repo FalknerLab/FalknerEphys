@@ -25,7 +25,8 @@ falknerephys/
   __init__.py            (empty)
   cli.py           86    console entry point `falknerephys` -> main()
   timeseries.py   533    [lab] Clock, TimeSeries, SpikeTrains, align, make_grid, overlap, to_ms   (numpy only)
-  kilosort4.py     85    [lab glue] Kilosort4 interface: run_ks4, find_bins_no_ks, PROBE_MAP_DIR
+  kilosort4.py    205    [lab glue] Kilosort4 interface: run_ks4, select_device (GPU auto-pick,
+                         CPU fallback with a warning), find_bins_no_ks, PROBE_MAP_DIR
   spikesort.py    307    [lab glue] load_phy, run_bombcell, compare_bombcell_manual,
                          prep_raw_unitmatch, load_unitmatch, run_unitmatch, run_deepunitmatch,
                          split_trials_from_daq; deprecated lazy aliases for the kilosort4 names
@@ -47,6 +48,12 @@ falknerephys/
 tests/
   test_timeseries.py     timeseries.py
   test_load_phy.py       spikesort.load_phy on a synthetic Phy folder
+  test_unitmatch.py      unitmatch.py: synthetic drift recovery, DeepUnitMatch output
+  test_kilosort4_device.py  kilosort4.select_device and tools/install_ks4_torch.py, simulated GPUs
+tools/
+  vendor_unitmatch.py    rebuilds vendor/unitmatch/ from upstream + patches
+  install_ks4_torch.py   installs the torch 2.14.1 CUDA build (cu126/cu130) matching the GPU and driver
+  setup_env.py           one-command env create/update from environment.yml, with that torch build (CPU if no GPU)
 docs/
   architecture.md        this file
   features/web-gui.md    web GUI plan and decision log
@@ -87,7 +94,7 @@ Structural problems visible in this graph (tracked below):
 | Module | Heavy / notable imports |
 | --- | --- |
 | `timeseries.py` | numpy |
-| `kilosort4.py` | kilosort (top level); tkfilebrowser (inside `run_ks4`, dialog paths only) |
+| `kilosort4.py` | kilosort, torch (top level); tkfilebrowser (inside `run_ks4`, dialog paths only) |
 | `spikesort.py` | joblib, matplotlib, vendored UnitMatch (top level); bombcell, `unitmatch`, `kilosort4` (inside functions) |
 | `modeling.py` | scikit-learn, scipy, statsmodels, umap-learn, joblib, matplotlib |
 | `register.py` | brainrender, brainglobe_atlasapi, opencv (`cv2`), tifffile, networkx, scikit-learn, joblib |
@@ -129,7 +136,7 @@ timeseries: SpikeTrains --bin/firing_rate--> TimeSeries ---- align() ----> commo
 
 | Flag | Calls |
 | --- | --- |
-| `-kilosort [bin chanmap.json]` | `kilosort4.run_ks4` (file dialogs if no args) |
+| `-kilosort [bin chanmap.json] [-gpu]` | `kilosort4.run_ks4` (file dialogs if no args; GPU if usable, else CPU with a warning; `-gpu` fails instead) |
 | `-bombcell ap.bin ap.meta ks_dir` | `spikesort.run_bombcell` |
 | `-brainreg tiff [chanmap.json] [-notrace] [-minsig]` | `register.register_probes` |
 | `-unitmatch ks_dir0 ks_dir1` | `spikesort.prep_raw_unitmatch`, `run_unitmatch` |
@@ -227,8 +234,8 @@ External-engine pinning steps, from the Kilosort4, Bombcell and UnitMatch review
 
 | # | Step | Status | Notes |
 | --- | --- | --- | --- |
-| K1 | Separate locked `ks4-sort` env: CUDA torch from an explicit index, Kilosort at `0e07514`, hashed lock file | todo | Lab env has `torch 2.13.0+cpu`; installed KS 4.1.7 has the swarmsplitter split-veto bug |
-| K2 | Harden `run_ks4`: refuse CPU, full explicit settings, `fs`/`n_chan_bin` from `.meta`, refuse overwrite, write `ks_provenance.json` | todo | Overlaps step 6 |
+| K1 | ~~Separate~~ locked sorting env: CUDA torch from an explicit index, Kilosort at `0e07514`, hashed lock file | in progress | 2026-12-09: decided on one env, not a separate `ks4-sort` (the sorting set resolves inside the analysis set). `tools/setup_env.py` builds it in one command with torch 2.14.1 `+cu126`/`+cu130`/`+cpu` chosen per machine; `tools/install_ks4_torch.py` fixes an existing env. Still todo: hashed lock file (freezes the env per cohort) and a run on a GPU machine |
+| K2 | Harden `run_ks4`: refuse CPU, full explicit settings, `fs`/`n_chan_bin` from `.meta`, refuse overwrite, write `ks_provenance.json` | in progress | 2026-12-09: device chosen explicitly by `select_device`. Decided against the review's "refuse CPU": CPU-only lab machines must work, so it falls back to the CPU with a warning giving the cause and fix; `require_gpu=True` / CLI `-gpu` refuses. Rest todo. Overlaps step 6 |
 | K3 | KS4 regression test on a GPU machine (OSF snippet + lab NP2.0 4-shank snippet), tolerances 2.5% spikes / 5% units | todo | |
 | K4 | Re-sort (or re-curate for over-splits) every session sorted with KS 4.1.5–4.1.7 | todo | |
 | B1 | Pin `bombcell==0.89` by hash; add `psutil` to `requirements.txt` | in progress | 2026-12-09: version pin and `psutil` added; hash pin still needs a lock file (`install_requires` can't carry hashes) |
@@ -267,3 +274,5 @@ The review also lists unverified findings (in `spikesort`, `io/npx`, `io/whitema
 - 2026-12-08: Added the Kilosort4, Bombcell and UnitMatch pinning reviews: pinning and provenance rules in the target state, steps K1–K4, B1–B3, U1–U5, and the UnitMatch shank-detection bug in the step 1 checklist.
 - 2026-12-09: Applied the dependency audit: pinned ranges in `requirements.txt`, Python 3.12 only, `si`/`analysis`/`gui` extras in `setup.py`; removed `matplotloom`, `morphapi`, `kilosort[gui]`; added `psutil`, `opencv-python-headless`, `brainglobe-atlasapi`.
 - 2026-12-09: Split the Kilosort interface out of `spikesort.py` into `kilosort4.py` (`run_ks4`, `find_bins_no_ks`, `PROBE_MAP_DIR`), unchanged in behavior. `spikesort` keeps deprecated lazy aliases; `cli` and `io/npx` import `kilosort4` lazily; tkfilebrowser is imported only on the dialog paths. Step 2 now in progress.
+- 2026-12-09: GPU handling for Kilosort4: `kilosort4.select_device` picks the CUDA GPU with the most free memory and checks the torch build has kernels for it; with no usable GPU it sorts on the CPU and warns with the reason and fix (`require_gpu=True` / CLI `-gpu` raises instead). Added `tools/install_ks4_torch.py` and `tests/test_kilosort4_device.py`. K1 and K2 in progress.
+- 2026-12-09: One env for analysis and sorting (no separate `ks4-sort`). Added `tools/setup_env.py` (create/update from `environment.yml` with the per-machine torch build via pip constraint) and `tests/test_setup_env.py`; README and `environment.yml` point at it.

@@ -1,3 +1,6 @@
+# Build with `python tools/setup_env.py`: it runs conda on this file and picks the torch build for
+# the machine (CUDA with an NVIDIA GPU, else CPU). Plain `conda env create -f environment.yml` also
+# works, but gets whatever torch pip chooses (the CPU-only build on Windows).
 name: FalknerEphys
 
 dependencies:
