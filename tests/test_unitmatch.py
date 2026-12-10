@@ -21,7 +21,7 @@ FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
 SHANK_PITCH = 250.0
 SHANK_DRIFT_UM = (0.0, 15.0, 30.0, 45.0)  # rigid y shift of session 2, per shank
 UNITS_PER_SHANK = 30
-SPIKE_WIDTH, PEAK = 82, 20  # as spikesort.prep_raw_unitmatch extracts (20 samples before the peak)
+SPIKE_WIDTH, PEAK = 82, 20  # as unitmatch.prep_raw_unitmatch extracts (20 samples before the peak)
 
 
 def np2_four_shank_positions():

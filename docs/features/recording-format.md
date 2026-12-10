@@ -55,7 +55,7 @@ Every stream becomes a `timeseries` type, in seconds, on one clock.
 | NI-DAQ | `.nidq` (`nidq`) | same as OneBox |
 | Sync | SY channel of each imec/obx stream, or a DAQ channel | edge times used to fit `Clock`s; not a user-facing stream |
 | Behavior | anything in `behavior/` | `TimeSeries` via a reader + a clock link (section 5) |
-| Sorting | Phy folders (section 6) | `SpikeTrains` via `spikesort.load_phy` |
+| Sorting | Phy folders (section 6) | `SpikeTrains` via `io.spikes.load_phy` |
 
 Voltage conversion follows SpikeGLX's definition, `V = int16 × AiRangeMax / MaxInt / gain` (implemented in `io/spikeglx.py`, after SpikeGLX's `readSGLX.py`): per-channel gains from `imroTbl` for NP1-style probes, `imChan0apGain` otherwise, the probe table's fixed gain for older NP2 metadata, and an error for an unknown probe. Probe geometry comes from the `.meta` through probeinterface (`io/probe.py`).
 Sync lines: imec and OneBox record the sync pulse in bit 6 of their SY word; NI-DAQ uses `syncNiChanType`/`syncNiChan`/`syncNiThresh`. Any other line can be named explicitly (`xd0.7`, `xa2@1.5`).

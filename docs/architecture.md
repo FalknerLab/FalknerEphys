@@ -29,9 +29,8 @@ falknerephys/
                          select_device (GPU auto-pick,
                          CPU fallback with a warning), ks4_out_dir, is_sorted, find_bins_no_ks,
                          PROBE_MAP_DIR
-  spikesort.py    307    [lab glue] load_phy, run_bombcell, compare_bombcell_manual,
-                         prep_raw_unitmatch, load_unitmatch, run_unitmatch, run_deepunitmatch,
-                         split_trials_from_daq; deprecated lazy aliases for the kilosort4 names
+  bombcell.py      54    [lab glue] run_bombcell, good_units, compare_bombcell_manual (bombcell imported lazily)
+  trials.py        31    [lab, legacy] split_trials_from_daq (to be rewritten on io/sync + timeseries)
   modeling.py     635    [lab] decoders, GLM, embeddings, Bayesian decoder, Granger,
                          functional connectivity, mutual information, simulators
   register.py     432    [lab] tiff stack, brainreg, shank tracing, channel -> Allen CCF, brainrender views
@@ -40,6 +39,7 @@ falknerephys/
   io/
     recording.py  155    [lab] find/check recording files per features/recording-format.md:
                          read_meta, check_bin, find_sorting(s), probe_files_for_sorting (stdlib only)
+    spikes.py     101    [lab] load_phy: Phy-format folder -> SpikeTrains (numpy + timeseries only)
     spikeglx.py   326    [lab] SpikeGLX reader (numpy only): Stream per .bin/.meta (imec, OneBox, NI-DAQ),
                          channel groups, per-column int16 -> uV/V from .meta (readSGLX rules),
                          memmap, analog() -> TimeSeries, digital words; find_streams
@@ -54,11 +54,12 @@ falknerephys/
     wm_import_demo.py    legacy White Matter demo (data in demos/wm/)
     glm_demo.py          GLM on the WM demo data
   resources/version.txt
-  unitmatch.py            UnitMatch/DeepUnitMatch wrapper: match_sessions, provenance
+  unitmatch.py            UnitMatch/DeepUnitMatch: match_sessions, provenance, prep_raw_unitmatch (raw
+                          waveform extraction), load_unitmatch, run_unitmatch, run_deepunitmatch
   vendor/unitmatch/       [vendored] UnitMatch v3.7.0 + lab patches (weights downloaded)
 tests/
   test_timeseries.py     timeseries.py
-  test_load_phy.py       spikesort.load_phy on a synthetic Phy folder
+  test_load_phy.py       io.spikes.load_phy on a synthetic Phy folder; checks it imports nothing heavy
   test_unitmatch.py      unitmatch.py: synthetic drift recovery, DeepUnitMatch output
   test_kilosort4_device.py  kilosort4.select_device and tools/install_ks4_torch.py, simulated GPUs
   test_kilosort4_outputs.py run_ks4 output naming and find_bins_no_ks per probe (Kilosort faked)
@@ -84,29 +85,25 @@ Arrows point from importer to imported. Only `falknerephys` modules are shown.
 ```
                  cli.py ----(lazy, inside main)----> register.py, kilosort4.py
                    |
-                   v
-                spikesort.py ---------------------------+------------+
-                   |   |   |                            |            |
- io/whitematter.py-+   |   +--> vendor/unitmatch/ [vnd] |            |
-   (load_phy)          |        (top-level import)      v            v
-                       |                           plotting.py   timeseries.py  <-- modeling.py
-                       |                           (venn2)            ^
- demos/wm_import_demo -+--> io/whitematter, plotting                  |
- demos/glm_demo ---------> demos/wm_import_demo, modeling ------------+
+                   +--> bombcell.py (bombcell pkg lazily)
+                   +--> unitmatch.py --> vendor/unitmatch/ [vnd] (top level)
+                                     --> io/recording.py
 
- spikesort.py --(lazy, deprecated __getattr__ alias)--> kilosort4.py
- spikesort.py --(lazy, inside prep_raw_unitmatch)-----> io/recording.py
- unitmatch.py --(top-level)---------------------------> io/recording.py
+ io/whitematter.py ---> io/spikes.py ---------------------------> timeseries.py  <-- modeling.py
+   (load_phy)                                                          ^
+ demos/wm_import_demo --> io/whitematter, io/spikes, plotting          |
+ demos/glm_demo --------> demos/wm_import_demo, modeling --------------+
+
+ io/spikes.py --(lazy, use_bombcell only)-------------> bombcell.py --(lazy)--> io/spikes.py, plotting.py
  kilosort4.py --(top-level)---------------------------> io/sync.py, io/recording.py, io/spikeglx.py, io/probe.py
  io/sync.py, io/probe.py --> io/spikeglx.py --> io/recording.py, timeseries.py
 
- register.py, gui.py, io/recording.py: import nothing from the package
+ register.py, gui.py, trials.py, io/recording.py: import nothing from the package
  timeseries.py:       imports nothing from the package (numpy only)  <- must stay this way
 ```
 
 Structural problems visible in this graph (tracked below):
-- `spikesort.py` imports vendored UnitMatch (`extract_raw_data`) at module level, so `load_phy` (and anything that imports it, such as `io/whitematter`) still pulls in part of the sorting stack. It no longer imports kilosort, torch or tkfilebrowser (moved to `kilosort4.py`, 2026-12-09).
-- `spikesort.py` imports `plotting` for one helper (`venn2`).
+- (Fixed 2026-12-09: `load_phy` used to live in `spikesort.py`, which imported vendored UnitMatch at module level; it is now in `io/spikes.py` and imports nothing heavy.)
 
 ### 1.3 Third-party dependencies by module
 
@@ -114,7 +111,9 @@ Structural problems visible in this graph (tracked below):
 | --- | --- |
 | `timeseries.py` | numpy |
 | `kilosort4.py` | kilosort, torch (top level); tkfilebrowser (inside `run_ks4`, dialog paths only) |
-| `spikesort.py` | joblib, matplotlib, vendored UnitMatch (top level); bombcell, `unitmatch`, `kilosort4` (inside functions) |
+| `io/spikes.py` | numpy only (`bombcell.py` inside `load_phy` when `use_bombcell=True`) |
+| `bombcell.py` | bombcell, matplotlib (inside functions) |
+| `unitmatch.py` | vendored UnitMatch, joblib (top level); torch for DeepUnitMatch |
 | `modeling.py` | scikit-learn, scipy, statsmodels, umap-learn, joblib, matplotlib |
 | `register.py` | brainrender, brainglobe_atlasapi, opencv (`cv2`), tifffile, networkx, scikit-learn, joblib |
 | `io/spikeglx.py`, `io/sync.py` | numpy; probeinterface's probe table only for old NP2 metadata (inside a function) |
@@ -131,18 +130,18 @@ Structural problems visible in this graph (tracked below):
         |                                                        |
         |  kilosort4.run_ks4  (fs, n_chan_bin, probe from .meta; |  io/spikeglx.Stream.analog -> TimeSeries
         |   writes sync_rising_samples.npy into the Phy folder)  |  io/sync.align_stream -> Clock on imec0
-        |                                                        |  spikesort.split_trials_from_daq (legacy)
+        |                                                        |  trials.split_trials_from_daq (legacy)
         v                                                        |   (spike_hz / daq_hz args, not yet
 <stem>.imecN_kilosort4/ Phy folder:                              |    on timeseries types)
   spike_times.npy, spike_clusters.npy, cluster_group.tsv,        |
   cluster_info.tsv (after Phy curation), templates, ...          |
         |                                                        |
-        |  spikesort.run_bombcell  -> <phy>/bombcell/            |
-        |  spikesort.run_unitmatch / run_deepunitmatch           |
+        |  bombcell.run_bombcell  -> <phy>/bombcell/             |
+        |  unitmatch.run_unitmatch / run_deepunitmatch           |
         |   (take a Phy folder or a recording root; raw .ap.bin  |
         |    found next to the Phy folder via io/recording)      |
         v                                                        |
-spikesort.load_phy(phy, clock=Clock(...), as_spiketrains=True)   |
+io.spikes.load_phy(phy, clock=Clock(...), as_spiketrains=True)   |
         |                                                        |
         v                                                        v
 timeseries: SpikeTrains --bin/firing_rate--> TimeSeries ---- align() ----> common grid (s)
@@ -158,9 +157,9 @@ timeseries: SpikeTrains --bin/firing_rate--> TimeSeries ---- align() ----> commo
 | Flag | Calls |
 | --- | --- |
 | `-kilosort [bin chanmap.json] [-gpu]` | `kilosort4.run_ks4` (file dialogs if no args; GPU if usable, else CPU with a warning; `-gpu` fails instead) |
-| `-bombcell ap.bin ap.meta ks_dir` | `spikesort.run_bombcell` |
+| `-bombcell ap.bin ap.meta ks_dir` | `bombcell.run_bombcell` |
 | `-brainreg tiff [chanmap.json] [-notrace] [-minsig]` | `register.register_probes` |
-| `-unitmatch ks_dir0 ks_dir1` | `spikesort.prep_raw_unitmatch`, `run_unitmatch` |
+| `-unitmatch ks_dir0 ks_dir1` | `unitmatch.prep_raw_unitmatch`, `run_unitmatch` |
 | (none) | prints `resources/version.txt` |
 
 ---
@@ -233,7 +232,7 @@ Steps from the review, in order. Status: `todo`, `in progress`, `done`. Mark ite
 | # | Step | Status | Notes |
 | --- | --- | --- | --- |
 | 1 | Fix confirmed bugs, with a regression test each | todo | Checklist below |
-| 2 | Decouple imports; split `requirements.txt` into extras (`sort`, `register`, `gui`) | in progress | 2026-12-09: Kilosort code split into `kilosort4.py`, so `spikesort` no longer imports kilosort/tkfilebrowser and `io/npx` imports `run_ks4` lazily. Still todo: vendored UnitMatch at `spikesort` top level, extras split, unused/missing requirements |
+| 2 | Decouple imports; split `requirements.txt` into extras (`sort`, `register`, `gui`) | in progress | 2026-12-09: Kilosort code split into `kilosort4.py`; `spikesort.py` split into `bombcell.py`, `unitmatch.py`, `io/spikes.py`, `trials.py`, so `load_phy` no longer imports vendored UnitMatch (tested). Still todo: extras split, unused/missing requirements |
 | 3 | ~~Add `io/spikeglx.py` SI adapter~~ Own SpikeGLX reader + probeinterface geometry; gain + geometry test per probe type | in progress | 2026-12-09: revised: no SI/neo. `io/spikeglx.py` (gains per readSGLX), `io/probe.py` (probeinterface 0.5.0), tests on synthetic metas. Still todo: tests on short real recordings from each lab probe type, OneBox and NI-DAQ |
 | 4 | Build sync as a lab module; validate against TPrime | in progress | 2026-12-09: `io/sync.py` edges for all stream types, matching and `Clock` fit, synthetic tests. Still todo: TPrime check on a real recording |
 | 5 | Leave preprocessing to KS4; log every KS4 setting with output | todo | SI `phase_shift` / bad channels for inspection only |
@@ -274,11 +273,11 @@ Done before the review (for context): `timeseries.py` added; `load_phy` rebuilt 
 ### Step 1 checklist (confirmed bugs)
 
 - [x] OneBox voltage conversion 2× too large (`io/npx.py` `read_onebox_bin`): replaced by `io/spikeglx`, regression test `test_onebox_volts_not_doubled` (2026-12-09)
-- [ ] Bombcell "good" units selected by array position, not cluster ID (`spikesort.load_phy`)
-- [ ] `cluster_info.tsv` read by fixed column index; parse by header (`spikesort.load_phy`)
+- [ ] Bombcell "good" units selected by array position, not cluster ID (`bombcell.good_units`, used by `io.spikes.load_phy`)
+- [ ] `cluster_info.tsv` read by fixed column index; parse by header (`io.spikes.load_phy`)
 - [ ] Decoder scores default to best fold (`selection='max'`); shuffled KFold on time series leaks (`modeling.run_reg_decoder`)
-- [ ] UnitMatch glue: ~~strict `<` drops first unit~~ (fixed: `unitmatch.between_session_matches`); output path mismatch with `run_ks4`; waveform read/write path mismatch (`spikesort`)
-- [x] UnitMatch always detects one shank (fixed by vendored patch 002): `get_probe_geometry` reads the column of ones that `paths_from_KS` prepends (`spikesort.run_unitmatch`; tracked as U1)
+- [ ] UnitMatch glue: ~~strict `<` drops first unit~~ (fixed: `unitmatch.between_session_matches`); ~~output path mismatch with `run_ks4`~~ (fixed 2026-12-09: `io/recording` finds the sorting and raw files); waveform read/write path mismatch (`unitmatch.prep_raw_unitmatch`), to verify
+- [x] UnitMatch always detects one shank (fixed by vendored patch 002): `get_probe_geometry` reads the column of ones that `paths_from_KS` prepends (`unitmatch.run_unitmatch`; tracked as U1)
 - [x] IMRO probe maps assume NP2.0 4-shank (`io/npx.make_probe_from_imro`): replaced by `io/probe` (probeinterface), NP1 and NP2 4-shank tests (2026-12-09)
 - [ ] Bayesian decoder: Poisson likelihood on z-scored rates; underflow without max-subtraction (`modeling.bayesian_decode`)
 - [ ] CCG connectivity: 50 units hard-coded; view mutated in place (`modeling.functional_connectivity`)
@@ -303,3 +302,4 @@ The review also lists unverified findings (in `spikesort`, `io/npx`, `io/whitema
 - 2026-12-09: Added `io/sync.py`: imec SY-channel sync edge extraction (bit 6, chunked reads) and `save_sync_edges`/`load_sync_edges`. `kilosort4.run_ks4` now writes `sync_rising_samples.npy` into each Phy folder after sorting (warns, doesn't stop the batch, if it can't), so sorted-only recordings can still be aligned to DAQ signals. `kilosort4` now imports `io/sync` at top level. Added `tests/test_sync_io.py`. The planned sync module is started there (DAQ/NIDQ/OneBox edges and the pulse-matching fit still to do).
 - 2026-12-09: `run_ks4` output renamed `<stem>.imec<N>_kilosort4/` (`kilosort4.ks4_out_dir`), keeping the probe index so two probes in one folder no longer overwrite each other's sorting. `find_bins_no_ks` now uses `kilosort4.is_sorted`, which maps each Phy folder back to its probe through `io/recording` (old names still count; crashed sorts don't). `io/recording` reads `params.py` `dat_path` as text, so backslash paths work. `kilosort4` now also imports `io/recording`. Added `tests/test_kilosort4_outputs.py`.
 - 2026-12-09: Dropped SpikeInterface and neo (the `si` extra is gone); `probeinterface==0.5.0` is now core. Added `io/spikeglx.py` (own SpikeGLX reader: streams, channel groups, gains per SpikeGLX's readSGLX rules, not neo's) and `io/probe.py` (geometry and KS4 channel map via probeinterface). `io/sync.py` now handles every stream type and fits clocks (`fit_clock`, `align_stream`). `run_ks4` reads `fs`, `n_chan_bin` and the probe from each `.meta`, checked for every file before sorting; the channel-map dialog is gone. Removed `io/npx.py` (OneBox 2x gain and NP1 IMRO bugs). Steps 3 and 4 in progress; tests `test_spikeglx_io.py`, `sglx_fixtures.py`.
+- 2026-12-09: Split up and removed `spikesort.py`. `bombcell.py`: `run_bombcell`, `compare_bombcell_manual`, `good_units` (the Bombcell lookup `load_phy` did inline). `unitmatch.py` gains `prep_raw_unitmatch`, `load_unitmatch`, `run_unitmatch`, `run_deepunitmatch`. `io/spikes.py`: `load_phy` (numpy + timeseries only; Bombcell imported only for `use_bombcell=True`), so loading spikes no longer imports vendored UnitMatch, joblib or matplotlib (tested). `trials.py`: `split_trials_from_daq`, unchanged. The deprecated `spikesort.run_ks4` aliases are gone; import from `kilosort4`.

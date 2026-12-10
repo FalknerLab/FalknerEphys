@@ -2,7 +2,7 @@ import h5py
 import matplotlib.pyplot as plt
 from matplotlib.gridspec import GridSpec
 import numpy as np
-from falknerephys.spikesort import load_phy
+from falknerephys.io.spikes import load_phy
 from falknerephys.io import whitematter as wm
 from falknerephys.plotting import fr_heatmap, set_labels, jitter_plot, fr_per_xy
 import os

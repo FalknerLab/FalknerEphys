@@ -113,7 +113,7 @@ def test_check_bin_counts_samples(tmp_path):
 
 
 def test_prep_raw_unitmatch_needs_raw_before_extracting(tmp_path):
-    from falknerephys.spikesort import prep_raw_unitmatch
+    from falknerephys.unitmatch import prep_raw_unitmatch
     ok = tmp_path / "day0"
     write_probe(ok, "day0_g0_t0.imec0")
     write_sorting(ok / "day0_g0_t0_kilosort4")

@@ -1,7 +1,8 @@
 import os
 import argparse
 
-from falknerephys.spikesort import run_bombcell, run_unitmatch, prep_raw_unitmatch
+from falknerephys.bombcell import run_bombcell
+from falknerephys.unitmatch import run_unitmatch, prep_raw_unitmatch
 
 
 def main():

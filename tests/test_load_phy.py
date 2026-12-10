@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from falknerephys.spikesort import load_phy
+from falknerephys.io.spikes import load_phy
 from falknerephys.timeseries import Clock, SpikeTrains
 
 INFO_HEADER = 'cluster_id\tAmplitude\tContamPct\tKSLabel\tamp\tch\tdepth\tfr\tgroup\tn_spikes\tsh\n'
@@ -69,3 +69,14 @@ def test_return_table_rows_match_units(tmp_path):
     _write_phy(tmp_path)
     units, table = load_phy(str(tmp_path), return_table=True)
     assert table[:, 0].tolist() == ['3', '1']
+
+
+def test_loading_spikes_stays_light():
+    """io.spikes must not pull in the sorting/curation stacks (the old spikesort did)."""
+    import subprocess
+    import sys
+    code = ("import sys, falknerephys.io.spikes; "
+            "heavy = [m for m in ('bombcell', 'kilosort', 'torch', 'joblib', 'falknerephys.vendor.unitmatch', "
+            "'falknerephys.unitmatch', 'matplotlib') if m in sys.modules]; print(heavy)")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "[]", out.stdout

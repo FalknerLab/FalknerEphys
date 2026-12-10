@@ -23,7 +23,7 @@ conda activate FalknerEphys
   - `falknerephys -unitmatch ks_dir0 ks_dir1`
   - With no flags, it prints `resources/version.txt`.
 - Demos: `from falknerephys.demos import wm_import_demo; wm_import_demo.run_demo()` uses bundled data in `demos/wm/`. This is a **legacy** White Matter example. That recording system is no longer used in the lab, so don't treat it as the typical data layout (see below).
-- Tests (pytest) live in `tests/`. They currently cover `timeseries.py`, `spikesort.load_phy` (against a synthetic Phy folder), `unitmatch.py`, and Kilosort4 device selection plus the torch installer and `setup_env.py` (with simulated GPUs and conda). Run with `python -m pytest tests` or a single test with `python -m pytest tests/test_timeseries.py::test_align_mixed_streams_shared_clock`. For untested modules, check changes by running them on synthetic data. `modeling.py` has simulators (`circ_random_walk`, `generate_spikes_from_behavior`, `simulate_decomp`).
+- Tests (pytest) live in `tests/`. They currently cover `timeseries.py`, `io.spikes.load_phy` (against a synthetic Phy folder), `unitmatch.py`, and Kilosort4 device selection plus the torch installer and `setup_env.py` (with simulated GPUs and conda). Run with `python -m pytest tests` or a single test with `python -m pytest tests/test_timeseries.py::test_align_mixed_streams_shared_clock`. For untested modules, check changes by running them on synthetic data. `modeling.py` has simulators (`circ_random_walk`, `generate_spikes_from_behavior`, `simulate_decomp`).
 - Run Python from the `FalknerEphys` conda env (activate it, or call `<conda_root>/envs/FalknerEphys/python`). The base env lacks kilosort and other dependencies.
 
 ## Architecture
@@ -39,17 +39,18 @@ The pipeline is a set of flat modules under `falknerephys/`. Each stage hands of
    - `io/sync.py`: sync edges from any stream, saved with each sorting; `align_stream`/`fit_clock` put a stream's `Clock` on the imec0 timebase.
    - `io/whitematter.py`: White Matter DAQ `.tdms` files, converted to `.h5` and `.yaml` start times.
    - Kilosort channel maps for standard probes live in `io/probe_chan_maps/`.
-2. **Spike sorting and curation** (`kilosort4.py`, `spikesort.py`)
-   - `kilosort4.py` is the Kilosort interface. `run_ks4` wraps Kilosort4 and writes `<stem>.imec<N>_kilosort4/` next to each `.ap.bin` (`ks4_out_dir`; before 2026-12-09 the `.imec<N>` was dropped, so flat two-probe folders clashed). `find_bins_no_ks` skips bins that already have a sorting, judged per probe by `is_sorted` (old names count). Only this module imports `kilosort`; other modules import `kilosort4` inside functions so `load_phy` stays light. `spikesort.run_ks4` still works as a deprecated alias.
+2. **Spike sorting and curation** (`kilosort4.py`, `bombcell.py`, `unitmatch.py`)
+   - `kilosort4.py` is the Kilosort interface. `run_ks4` wraps Kilosort4 and writes `<stem>.imec<N>_kilosort4/` next to each `.ap.bin` (`ks4_out_dir`; before 2026-12-09 the `.imec<N>` was dropped, so flat two-probe folders clashed). `find_bins_no_ks` skips bins that already have a sorting, judged per probe by `is_sorted` (old names count). Only this module imports `kilosort`; other modules import `kilosort4` inside functions so `load_phy` stays light.
    - `run_ks4` picks its device with `select_device`: the CUDA GPU with the most free memory. With no usable GPU it sorts on the CPU, so CPU-only lab machines work as they are, but it warns with the cause (e.g. NVIDIA GPU but CPU-only torch) and the fix. `require_gpu=True` (CLI `-gpu`) raises instead. Never let it fall back to the CPU silently, as Kilosort does on its own.
    - After each sort `run_ks4` saves the probe's sync pulse times into the Phy folder (`sync_rising_samples.npy`, via `io/sync.py`), so spikes can be aligned to DAQ signals after the raw `.ap.bin` is deleted.
-   - `spikesort.run_bombcell` writes a `bombcell/` subfolder inside the Phy dir.
-   - `run_unitmatch` / `run_deepunitmatch` track units across two sessions; they wrap `falknerephys/unitmatch.py` (`match_sessions`, any number of sessions), which writes `unitmatch_provenance.json`, `match_prob.npy` and `unit_ids.csv`. `prep_raw_unitmatch` and `match_sessions` take Phy folders (or a recording folder holding exactly one) and find the raw `.ap.bin`/`.ap.meta` next to the Phy folder with `io/recording.py`, any run name.3. **Loading spikes**
-   - `spikesort.load_phy` is the central loader. It keeps only "good" units, taken from `cluster_group.tsv` or from Bombcell when `use_bombcell=True`, and converts samples to seconds through a `Clock`. You can pass `ephys_hz`/`offset_s`, or a fitted `clock=`.
+   - `bombcell.py`: `run_bombcell` writes a `bombcell/` subfolder inside the Phy dir; `good_units` reads its GOOD labels; `compare_bombcell_manual`. The `bombcell` package is imported inside functions.
+   - `unitmatch.py`: `run_unitmatch` / `run_deepunitmatch` track units across two sessions; they wrap `match_sessions` (any number of sessions), which writes `unitmatch_provenance.json`, `match_prob.npy` and `unit_ids.csv`. `prep_raw_unitmatch` and `match_sessions` take Phy folders (or a recording folder holding exactly one) and find the raw `.ap.bin`/`.ap.meta` next to the Phy folder with `io/recording.py`, any run name.
+3. **Loading spikes** (`io/spikes.py`)
+   - `load_phy` is the central loader. It keeps only "good" units, taken from `cluster_group.tsv` or from Bombcell when `use_bombcell=True`, and converts samples to seconds through a `Clock`. You can pass `ephys_hz`/`offset_s`, or a fitted `clock=`.
    - `as_spiketrains=True` returns a `SpikeTrains` with per-unit `info` (amp, depth, shank, channel). The default legacy return is `(unit_dict, amps, depths, shanks, chans)`, where `unit_dict` is `{unit_id_str: spike_times_s}`.
 4. **Rate conversion**
    - `SpikeTrains.bin` and `SpikeTrains.firing_rate` produce a `(time × units)` `TimeSeries`. Its `.data` is the input to modeling.
-   - The old spikesort helpers (`get_time_win`, `bin_spikes`, `square_fr`, `gaus_fr`, `resample_spikes`, `spikes_to_timeseries`) have been retired. Don't reintroduce them.
+   - The old spike-binning helpers (`get_time_win`, `bin_spikes`, `square_fr`, `gaus_fr`, `resample_spikes`, `spikes_to_timeseries`) have been retired. Don't reintroduce them.
 5. **Modeling** (`modeling.py`)
    - GLMs (`run_rc_glm`, `make_design_matrix`).
    - `run_reg_decoder`: a generic sklearn decoder with KFold / StratifiedKFold / StratifiedGroupKFold CV, parallelized via joblib through `_fit_eval_fold`.
@@ -73,9 +74,9 @@ Aligning time series recorded at different sampling rates onto a common timebase
 | Legacy White Matter ephys | 25000 Hz |
 
 **`falknerephys/timeseries.py` is the canonical alignment layer and a foundational dependency.**
-- Other modules (`spikesort`, `io/*`, `modeling`, `plotting`, the future GUI backend) build on it.
-- It depends on nothing else in the package (numpy only), so it never imports from `spikesort` or other modules.
-- Domain functions stay in their own modules and use timeseries types internally. For example, `load_phy` stays in `spikesort.py` but can build its output with `Clock` / `SpikeTrains`. Don't move domain logic into `timeseries.py`, and don't duplicate alignment math elsewhere.
+- Other modules (`io/*`, `trials`, `modeling`, `plotting`, the future GUI backend) build on it.
+- It depends on nothing else in the package (numpy only), so it never imports from other package modules.
+- Domain functions stay in their own modules and use timeseries types internally. For example, `load_phy` stays in `io/spikes.py` but builds its output with `Clock` / `SpikeTrains`. Don't move domain logic into `timeseries.py`, and don't duplicate alignment math elsewhere.
 - `Clock(fs, t0)` maps sample index to seconds, `t = t0 + i/fs`. Correct drift by fitting the true rate with `Clock.from_sync` (shared TTLs) or `Clock.from_timestamps` (frame times).
 - `TimeSeries` holds regularly sampled data with time on axis 0. It supports `window`, `shift`, `sample_at` (linear/nearest/previous/mean) and `resample`. Downsampling defaults to the bin mean, to avoid aliasing.
 - `SpikeTrains` holds per-unit spike times in seconds. `from_samples(spike_times.npy, spike_clusters.npy, clock)` builds it from Kilosort/Phy output. It supports `window`, `bin` and `firing_rate`, and both return a `TimeSeries`.
@@ -86,7 +87,7 @@ Aligning time series recorded at different sampling rates onto a common timebase
   - A sample whose value summarizes an interval (a bin count or bin mean) covers `[t_i - 0.5/fs, t_i + 0.5/fs)`.
 
 Code not yet migrated to the timeseries types:
-- `spikesort.split_trials_from_daq` takes a rate matrix and raw DAQ with separate `spike_hz`/`daq_hz` arguments.
+- `trials.split_trials_from_daq` takes a rate matrix and raw DAQ with separate `spike_hz`/`daq_hz` arguments.
 - `io/whitematter` (legacy) derives the ephys offset from YAML start times.
 
 When writing or changing code that combines streams:
@@ -110,7 +111,7 @@ The White Matter demo (`demos/wm/`, `io/whitematter.py`) is useful as a referenc
 
 ### Platform direction (SpikeInterface evaluation)
 
-`docs/reviews/2026-12-08-spikeinterface-evaluation.md` records the decision on whether to build on SpikeInterface (SI), with an update (2026-12-09) at the top. Read it before adding SI, neo or probeinterface imports, or before touching `spikesort.py`, `io/spikeglx.py` or quality metrics. In short:
+`docs/reviews/2026-12-08-spikeinterface-evaluation.md` records the decision on whether to build on SpikeInterface (SI), with an update (2026-12-09) at the top. Read it before adding SI, neo or probeinterface imports, or before touching `io/spikes.py`, `bombcell.py`, `io/spikeglx.py` or quality metrics. In short:
 - FalknerEphys stays the foundation, with `timeseries.py` as its core. **SI and neo are not used** (2026-12-09): SpikeGLX reading, gains, discovery and sync are lab-owned (`io/`), and probe geometry comes from pinned probeinterface in `io/probe.py` only. Don't add SI or neo to `requirements.txt`; if SI tools are ever wanted, use a separate env or an optional `bridge/spikeinterface.py` built on `io/spikeglx` streams.
 - Gains follow SpikeGLX's `readSGLX.py`, never a guessed default: an unknown probe type is an error. Check any reader change against short real recordings of each probe type.
 - KS4's own preprocessing (filtering, CAR, whitening, drift correction) is the source of truth. SI preprocessing is for inspection only, never KS4 input.

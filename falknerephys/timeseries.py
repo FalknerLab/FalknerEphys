@@ -450,7 +450,7 @@ class SpikeTrains:
                           channels=self.unit_ids, units='Hz')
 
     def to_dict(self):
-        """Plain ``{unit_id: spike_times_s}`` dict, as returned by ``spikesort.load_phy``."""
+        """Plain ``{unit_id: spike_times_s}`` dict, as returned by ``io.spikes.load_phy``."""
         return dict(self.spikes)
 
 

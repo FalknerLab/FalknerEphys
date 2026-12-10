@@ -142,11 +142,6 @@ def test_run_ks4_require_gpu_fails_before_sorting(monkeypatch, tmp_path):
         ks.run_ks4(str(tmp_path / 'x.ap.bin'), npx_probe='NP2', require_gpu=True)
 
 
-def test_spikesort_alias_still_resolves():
-    import falknerephys.spikesort as ss
-    with pytest.warns(DeprecationWarning):
-        assert ss.run_ks4 is ks.run_ks4
-
 
 # ---- installer: build choice -------------------------------------------------------------
 

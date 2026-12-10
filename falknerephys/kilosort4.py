@@ -2,7 +2,7 @@
 
 Results are written as a Phy folder, ``<bin_stem>_kilosort4/`` (``ks4_out_dir``), next to each ``.ap.bin``, together
 with the probe's sync pulse times (``io.sync.SYNC_FILE``) so the spikes can be aligned later.
-Downstream stages (``spikesort.load_phy``, ``run_bombcell``, UnitMatch) read that folder
+Downstream stages (``io.spikes.load_phy``, ``bombcell.run_bombcell``, UnitMatch) read that folder
 from disk. See ``docs/reviews/2026-12-08-kilosort4-pinning.md`` before changing this module
 or bumping the Kilosort pin.
 """

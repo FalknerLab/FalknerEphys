@@ -23,9 +23,11 @@ import warnings
 from pathlib import Path
 
 import numpy as np
+from joblib import Parallel, delayed
 
 from falknerephys.io.recording import find_sorting, probe_files_for_sorting, read_meta
 import falknerephys.vendor.unitmatch as vum
+import falknerephys.vendor.unitmatch.UnitMatchPy.extract_raw_data as erd
 import falknerephys.vendor.unitmatch.UnitMatchPy.assign_unique_id as aid
 import falknerephys.vendor.unitmatch.UnitMatchPy.bayes_functions as bf
 import falknerephys.vendor.unitmatch.UnitMatchPy.default_params as default_params
@@ -33,7 +35,7 @@ import falknerephys.vendor.unitmatch.UnitMatchPy.overlord as ov
 import falknerephys.vendor.unitmatch.UnitMatchPy.utils as util
 
 PROVENANCE_FILE = "unitmatch_provenance.json"
-EXTRACTION_FILE = "extraction_params.json"  # written into RawWaveforms/ by spikesort.prep_raw_unitmatch
+EXTRACTION_FILE = "extraction_params.json"  # written into RawWaveforms/ by prep_raw_unitmatch
 
 
 # --------------------------------------------------------------------------------------- setup
@@ -67,7 +69,7 @@ def load_sessions(folds, only_good=True, use_bombcell=False, param=None):
     param, unit_label_paths).
     """
     param = dict(param or {})
-    # Waveforms come from spikesort.prep_raw_unitmatch: 82 samples with 20 before the KS4 peak.
+    # Waveforms come from prep_raw_unitmatch: 82 samples with 20 before the KS4 peak.
     param.setdefault("waveidx", np.arange(9, 32).astype(int))
     param.setdefault("peak_loc", 21)
     param = default_params.get_default_param(param=param)
@@ -103,7 +105,7 @@ def match_sessions(folds, out_dir=None, use_dum=True, model=None, thresh=None, o
     ----------
     folds : list of str
         Sessions in chronological order: each a Phy folder holding ``RawWaveforms/`` (from
-        ``spikesort.prep_raw_unitmatch``), or a recording folder holding exactly one Phy folder.
+        ``prep_raw_unitmatch``), or a recording folder holding exactly one Phy folder.
     out_dir : str, optional
         Where to write results. Default ``<folds[0]>/unitmatch``.
     use_dum : bool
@@ -316,3 +318,152 @@ def _write_provenance(out_dir, folds, label_paths, param, model_info, device, us
     }
     with open(Path(out_dir) / PROVENANCE_FILE, "w") as f:
         json.dump(prov, f, indent=2)
+
+
+# --------------------------------------------------------------------------------------- raw waveforms, two-session wrappers
+
+def _write_extraction_params(ks_dir, sample_amount, spike_width, samples_before, only_good):
+    with open(os.path.join(ks_dir, 'RawWaveforms', EXTRACTION_FILE), 'w') as f:
+        json.dump({'sample_amount': sample_amount, 'spike_width': spike_width, 'samples_before': samples_before,
+                   'extract_good_units_only': only_good}, f, indent=2)
+
+
+def prep_raw_unitmatch(folds, only_good = True):
+    """
+    Extract average raw waveforms for UnitMatch into ``<phy>/RawWaveforms/`` for each session.
+
+    Each entry of ``folds`` is a Phy folder or a recording folder holding exactly one sorting
+    (see ``docs/features/recording-format.md``). The raw ``.ap.bin`` and ``.ap.meta`` are the
+    ones next to the Phy folder; any SpikeGLX run name works. All sessions are checked before
+    any extraction starts, so a sorted-only session (no ``.ap.bin``) fails up front.
+    """
+    KS_dirs = []
+    data_paths = []
+    meta_paths = []
+    for f in folds:
+        ks_dir = find_sorting(f)
+        ap_bin, ap_meta = probe_files_for_sorting(ks_dir)
+        if ap_bin is None:
+            raise FileNotFoundError(f"UnitMatch needs the raw .ap.bin next to {ks_dir} to extract waveforms, "
+                                    f"but there is none (found .meta: {ap_meta})")
+        data_paths.append(str(ap_bin))
+        meta_paths.append(str(ap_meta))
+        KS_dirs.append(str(ks_dir))
+
+    # Set Up Parameters
+    sample_amount = 1000  # for both CV, at least 500 per CV
+    spike_width = 82  # assuming 30khz sampling, 82 and 61 are common choices, covers the AP and space around needed for processing
+    samples_before = 20
+    samples_after = spike_width - samples_before
+    half_width = np.floor(spike_width / 2).astype(int)
+    max_width = np.floor(spike_width / 2).astype(
+        int)  # Size of area at start and end of recording to ignore to get only full spikes
+    n_channels = 384  # neuropixels default
+
+    n_sessions = len(KS_dirs)  # How many session are being extracted
+    spike_ids, spike_times, good_units, all_ids = erd.extract_KS_data(KS_dirs, extract_good_units_only=only_good)
+
+    if only_good:
+        for sid in range(n_sessions):
+            # Load metadata
+            meta_data = erd.read_meta(Path(meta_paths[sid]))
+            n_elements = int(meta_data['fileSizeBytes']) / 2
+            n_channels_tot = int(meta_data['nSavedChans'])
+
+            # Create memmap to raw data, for that session
+            data = np.memmap(data_paths[sid], dtype='int16', shape=(int(n_elements / n_channels_tot), n_channels_tot))
+
+            # Remove spikes which won't have a full waveform recorded
+            spike_ids_tmp = np.delete(spike_ids[sid], np.logical_or((spike_times[sid] < max_width),
+                                                                    (spike_times[sid] > (data.shape[0] - max_width))))
+            spike_times_tmp = np.delete(spike_times[sid], np.logical_or((spike_times[sid] < max_width), (
+                        spike_times[sid] > (data.shape[0] - max_width))))
+
+            # Might be slow extracting sample for good units only?
+            sample_idx = erd.get_sample_idx(spike_times_tmp, spike_ids_tmp, sample_amount, units=good_units[sid])
+
+            avg_waveforms = Parallel(n_jobs=-1, verbose=10, mmap_mode='r', max_nbytes=None)(
+                delayed(erd.extract_a_unit_KS4)(sample_idx[uid], data, samples_before, samples_after, spike_width,
+                                                n_channels, sample_amount)
+                for uid in range(good_units[sid].shape[0])
+            )
+            avg_waveforms = np.asarray(avg_waveforms)
+
+            # Save in file named 'RawWaveforms' in the KS Directory
+            print(good_units[sid])
+            erd.save_avg_waveforms(avg_waveforms, KS_dirs[sid], all_ids, good_units[sid], extract_good_units_only=True)
+            _write_extraction_params(KS_dirs[sid], sample_amount, spike_width, samples_before, only_good)
+
+    else:
+        for sid in range(n_sessions):
+            # Extracting ALL the Units
+
+            n_units = len(np.unique(spike_ids[sid]))
+
+            # Load metadata
+            this_path = meta_paths[sid]
+            meta_data = erd.read_meta(Path(this_path))
+
+            n_elements = int(meta_data['fileSizeBytes']) / 2
+            n_channels_tot = int(meta_data['nSavedChans'])
+
+            # Create memmap to raw data, for that session
+            data = np.memmap(data_paths[sid], dtype='int16', shape=(int(n_elements / n_channels_tot), n_channels_tot))
+
+            # Remove spikes which won't have a full waveform recorded
+            spike_ids_tmp = np.delete(spike_ids[sid], np.logical_or((spike_times[sid] < max_width),
+                                                                    (spike_times[sid] > (data.shape[0] - max_width))))
+            spike_times_tmp = np.delete(spike_times[sid], np.logical_or((spike_times[sid] < max_width), (
+                        spike_times[sid] > (data.shape[0] - max_width))))
+
+            # Extract sample indices for all units
+            sample_idx = erd.get_sample_idx(spike_times_tmp, spike_ids_tmp, sample_amount,
+                                            units=np.unique(spike_ids[sid]))
+
+            avg_waveforms = Parallel(n_jobs=-1, verbose=10, mmap_mode='r', max_nbytes=None)(
+                delayed(erd.extract_a_unit_KS4)(sample_idx[uid], data, samples_before, samples_after, spike_width,
+                                                n_channels, sample_amount)
+                for uid in range(n_units)
+            )
+            avg_waveforms = np.asarray(avg_waveforms)
+
+            # Save in file named 'RawWaveforms' in the KS Directory
+            erd.save_avg_waveforms(avg_waveforms, KS_dirs[sid], all_ids, good_units[sid])
+            _write_extraction_params(KS_dirs[sid], sample_amount, spike_width, samples_before, only_good)
+
+
+def load_unitmatch(fold0, fold1, only_good=True, use_bombcell=False):
+    """Load RawWaveforms for two sessions. See :func:`falknerephys.unitmatch.load_sessions`."""
+    waveform, channel_pos, session_id, session_switch, within_session, good_units, param, _ = load_sessions(
+        [fold0, fold1], only_good=only_good, use_bombcell=use_bombcell)
+    return channel_pos, waveform, session_id, session_switch, within_session, good_units, param
+
+
+def run_unitmatch(fold0, fold1, only_good=True, thresh=0.75, use_bombcell=False, use_dum=True, model=None,
+                  out_dir=None, device="cpu"):
+    """
+    Match units between two sessions with the vendored UnitMatch (``use_dum=False``) or
+    DeepUnitMatch (default).
+
+    Writes ``unitmatch_provenance.json``, ``match_prob.npy`` and ``unit_ids.csv`` to ``out_dir``
+    (default ``<fold0>/unitmatch``). See :func:`falknerephys.unitmatch.match_sessions`.
+
+    Returns
+    -------
+    (inds0, inds1, cluster_ids0, cluster_ids1, waveforms0, waveforms1)
+        Unit indices of matched pairs within each session, their Kilosort cluster ids, and the
+        first-half average waveforms of the matched units.
+    """
+    res = match_sessions([fold0, fold1], out_dir=out_dir, use_dum=use_dum, model=model, thresh=thresh,
+                         only_good=only_good, use_bombcell=use_bombcell, device=device)
+    i0, i1, ids0, ids1 = between_session_matches(res, 0, 1)
+    n0 = int(np.sum(res["session_id"] == 0))
+    wf = res["waveform"]
+    return i0, i1, ids0, ids1, wf[i0, :, :, 0], wf[n0 + i1, :, :, 0]
+
+
+def run_deepunitmatch(fold0, fold1, only_good=True, thresh=0.5, use_bombcell=False, device="cpu", model=None,
+                      out_dir=None):
+    """DeepUnitMatch between two sessions; same as ``run_unitmatch(..., use_dum=True)``."""
+    return run_unitmatch(fold0, fold1, only_good=only_good, thresh=thresh, use_bombcell=use_bombcell,
+                         use_dum=True, model=model, out_dir=out_dir, device=device)
