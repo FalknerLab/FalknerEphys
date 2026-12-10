@@ -25,6 +25,7 @@ from falknerephys.io.spikeglx import find_streams
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 MAX_TRACE_CHANNELS = 96
 MAX_WIDTH = 4000
+RAW_HALF_WIDTH = 41  # raw spike waveforms: +-41 samples (2.7 ms at 30 kHz) around each spike
 
 
 def _round(a, nd=1):
@@ -137,6 +138,147 @@ def sorting_info(path, jobs=None):
     return out
 
 
+def _clean(a, nd=None):
+    """A list for JSON: NaN -> None, optionally rounded."""
+    a = np.asarray(a)
+    if a.dtype.kind in "fc":
+        a = np.round(a.astype(np.float64), nd) if nd is not None else a.astype(np.float64)
+        return [None if np.isnan(v) else float(v) for v in a]
+    return a.tolist()
+
+
+def _sorting(sorting):
+    from falknerephys.io.recording import is_sorting
+    p = Path(sorting).expanduser()
+    if not is_sorting(p):
+        raise FileNotFoundError(f"Not a Phy folder (no spike_times.npy): {p}")
+    return p
+
+
+def _mtime(p, *names):
+    return tuple(os.path.getmtime(p / n) if (p / n).exists() else 0 for n in names)
+
+
+@lru_cache(maxsize=8)
+def _metrics_cached(sorting, mtimes):
+    from falknerephys import curation
+    clock, duration, ap_meta, ap_bin = curation.sorting_clock(sorting)
+    return curation.unit_metrics(sorting, clock, duration), clock, duration, ap_meta, ap_bin
+
+
+def _metrics(p):
+    return _metrics_cached(str(p), _mtime(p, "spike_times.npy", "spike_clusters.npy", "templates.npy", "params.py"))
+
+
+@lru_cache(maxsize=8)
+def _bombcell_cached(sorting, mtime):
+    from falknerephys.bombcell import read_results
+    return read_results(sorting)
+
+
+def _bombcell(p):
+    from falknerephys.bombcell import METRICS_FILE, RESULTS_DIR, has_results
+    if not has_results(p):
+        return None
+    return _bombcell_cached(str(p), _mtime(p, f"{RESULTS_DIR}/{METRICS_FILE}"))
+
+
+def curation_info(sorting, jobs=None):
+    """What the Curation tab shows: every unit's metrics and labels, Bombcell's if it ran."""
+    from falknerephys import curation
+    from falknerephys.io.spikes import labels_curated, read_labels
+    p = _sorting(sorting)
+    m, clock, duration, ap_meta, ap_bin = _metrics(p)
+    labels = read_labels(p)
+    bc = _bombcell(p)
+    ids = m["cluster_id"].tolist()
+    units = {"id": ids,
+             "n_spikes": m["n_spikes"].tolist(), "fr_hz": _clean(m["fr_hz"], 2), "isi_viol": _clean(m["isi_viol"], 4),
+             "presence_ratio": _clean(m["presence_ratio"], 3), "amp": _clean(m["amp"], 1),
+             "channel": m["channel"].tolist(), "depth": _clean(m["depth"], 0), "shank": m["shank"].tolist(),
+             "ks_contam": _clean(m["ks_contam"], 1), "ks_label": m["ks_label"].tolist(),
+             "label": [labels.get(c) for c in ids],
+             "bc_label": [bc[0].get(c) for c in ids] if bc else None}
+    out = {"sorting": str(p), "probe_meta": str(ap_meta) if ap_meta else None, "has_raw": ap_bin is not None,
+           "fs": clock.fs, "duration_s": duration, "curated": labels_curated(p), "phy_command": curation.phy_command(p),
+           "units": units, "bombcell": None,
+           "running_job": next((j.id for j in (jobs.running("bombcell", phy_path=str(p)) if jobs else [])), None)}
+    if bc:
+        params = bc[2]
+        out["bombcell"] = {"counts": curation.label_counts({c: lab.lower() for c, lab in bc[0].items()}),
+                           "extract_raw": bool(params.get("extractRaw", False)),
+                           "rpv_method": params.get("rpv_method"), "sample_rate": params.get("ephys_sample_rate")}
+    return out
+
+
+def unit_detail(sorting, cluster, n_channels=12, n_raw=100, n_raw_shown=20):
+    """One unit's views: waveforms on its nearest channels, autocorrelogram, amplitude over time,
+    Bombcell's tests. Everything reduced to a few thousand numbers."""
+    from falknerephys import curation
+    from falknerephys.bombcell import explain_unit
+    from falknerephys.io.spikeglx import Stream
+    p = _sorting(sorting)
+    m, clock, duration, ap_meta, ap_bin = _metrics(p)
+    ids = m["cluster_id"]
+    if int(cluster) not in set(ids.tolist()):
+        raise KeyError(f"No cluster {cluster} in {p}")
+    row = int(np.flatnonzero(ids == int(cluster))[0])
+    times, spike_index = curation.unit_spike_times(p, cluster, clock)
+    lags, acg = curation.autocorrelogram(times, bin_s=0.0005, window_s=0.05)
+    at, aa = curation.amplitude_series(p, spike_index, times, max_points=3000)
+    out = {"cluster": int(cluster), "n_spikes": int(len(times)), "duration_s": duration,
+           "acg": {"bin_ms": 0.5, "counts": acg.tolist()},
+           "amplitude": {"t": _clean(at, 3), "a": _clean(aa, 2)}, "waveforms": None, "bombcell": None}
+
+    channel = int(m["channel"][row])
+    if channel >= 0:
+        chan_map = np.load(p / "channel_map.npy").ravel()
+        pos = np.load(p / "channel_positions.npy")
+        idx = curation.nearest_channels(p, channel, n_channels)
+        template = int(m["template"][row])
+        tw = curation.template_waveforms(p, template, idx)
+        # *_start: sample of each waveform's first point, relative to the spike time
+        wf = {"channels": chan_map[idx].tolist(), "x": _clean(pos[idx, 0], 1), "y": _clean(pos[idx, 1], 1),
+              "template": [_clean(r, 4) for r in tw], "template_start": -curation.template_spike_index(tw.shape[1]),
+              "fs": clock.fs, "raw_mean": None, "raw": None, "raw_start": -RAW_HALF_WIDTH, "n_raw": 0}
+        if ap_bin is not None:
+            samples = np.load(p / "spike_times.npy", mmap_mode="r")[spike_index]
+            raw, used = curation.raw_waveforms(Stream.open(ap_meta), samples, chan_map[idx], n_spikes=n_raw,
+                                               half_width=RAW_HALF_WIDTH)
+            if len(used):
+                wf["raw_mean"] = [_clean(r, 1) for r in raw.mean(axis=0)]
+                show = raw[:: max(1, len(raw) // n_raw_shown)][:n_raw_shown]
+                wf["raw"] = [[_clean(r, 1) for r in spike] for spike in show]
+                wf["n_raw"] = int(len(used))
+        out["waveforms"] = wf
+
+    bc = _bombcell(p)
+    if bc and int(cluster) in bc[0]:
+        tests = explain_unit(bc[1][int(cluster)], bc[2])
+        out["bombcell"] = {"label": bc[0][int(cluster)],
+                           "tests": [{**t, "value": None if isinstance(t["value"], float) and np.isnan(t["value"]) else t["value"]}
+                                     for t in tests]}
+    return out
+
+
+def set_labels(sorting, labels):
+    """Write labels (``{cluster_id: 'good'|'mua'|'noise'|None}``) to the sorting's cluster_group.tsv."""
+    from falknerephys.curation import label_counts
+    from falknerephys.io.spikes import write_labels
+    p = _sorting(sorting)
+    known = set(_metrics(p)[0]["cluster_id"].tolist())
+    unknown = [c for c in labels if int(c) not in known]
+    if unknown:
+        raise KeyError(f"No cluster(s) {', '.join(map(str, unknown))} in {p}")
+    merged = write_labels(p, {int(c): lab for c, lab in labels.items()})
+    return {"labels": {int(c): merged.get(int(c)) for c in labels}, "counts": label_counts(merged), "curated": True}
+
+
+class LabelRequest(BaseModel):
+    sorting: str
+    labels: dict
+
+
 class JobRequest(BaseModel):
     task: str
     kwargs: dict = {}
@@ -184,6 +326,18 @@ def create_app(default_path=None, jobs=None):
     def sorting(path: str):
         return sorting_info(path, jobs)
 
+    @app.get("/api/curation")
+    def curation(sorting: str):
+        return curation_info(sorting, jobs)
+
+    @app.get("/api/curation/unit")
+    def curation_unit(sorting: str, cluster: int):
+        return unit_detail(sorting, cluster)
+
+    @app.post("/api/curation/labels")
+    def curation_labels(req: LabelRequest):
+        return set_labels(req.sorting, req.labels)
+
     @app.post("/api/jobs")
     def start_job(req: JobRequest):
         if req.task not in TASKS or req.task.startswith("_"):
@@ -192,6 +346,11 @@ def create_app(default_path=None, jobs=None):
             busy = jobs.running("kilosort", bin_path=req.kwargs.get("bin_path"))
             if busy:
                 raise HTTPException(409, f"Already sorting this file (job {busy[0].id})")
+        if req.task == "bombcell":
+            req.kwargs["phy_path"] = str(_sorting(req.kwargs.get("phy_path", "")))
+            busy = jobs.running("bombcell", phy_path=req.kwargs["phy_path"])
+            if busy:
+                raise HTTPException(409, f"Bombcell is already running on this sorting (job {busy[0].id})")
         return jobs.start(req.task, req.kwargs).summary()
 
     @app.get("/api/jobs")

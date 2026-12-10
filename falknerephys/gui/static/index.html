@@ -17,7 +17,7 @@
 <nav class="tabs" role="tablist">
   <button role="tab" id="tab-recording" aria-selected="true">Recording</button>
   <button role="tab" id="tab-sorting" aria-selected="false">Spike sorting</button>
-  <button role="tab" disabled title="Not built yet">Curation</button>
+  <button role="tab" id="tab-curation" aria-selected="false">Curation</button>
   <button role="tab" disabled title="Not built yet">Unit matching</button>
   <button role="tab" disabled title="Not built yet">Analysis</button>
 </nav>
@@ -53,6 +53,55 @@
   <p class="empty" id="sort-empty">Load a recording first.</p>
   <div id="sortdev" class="warn" hidden></div>
   <div id="sortcards"></div>
+</section>
+<section class="pane" id="pane-curation" hidden>
+  <p class="empty" id="cur-empty">Load a recording first.</p>
+  <div id="cur" hidden>
+    <div class="card curbar">
+      <label id="cursel-l">Sorting <select id="cursel"></select></label>
+      <span class="counts" id="curcounts"></span>
+      <span class="note" id="curstate"></span>
+      <span class="grow"></span>
+      <button id="bcrun">Run Bombcell</button><button id="bccancel" hidden>Cancel</button>
+      <details class="phy"><summary>Open in Phy</summary>
+        <p class="note">Merges, splits and the full views are Phy's job. Close this tab's sorting first: Phy and this page both write <code>cluster_group.tsv</code>, and whoever saves last wins.</p>
+        <code id="phycmd"></code>
+      </details>
+    </div>
+    <div class="card bcjob" id="bcjob" hidden><span class="status" id="bcstat"></span><pre id="bclog"></pre></div>
+    <div class="curgrid">
+      <div class="card units">
+        <header><h2>Units</h2>
+          <label class="note">Show <select id="curfilter">
+            <option value="all">all</option><option value="good">labeled good</option><option value="mua">labeled MUA</option>
+            <option value="noise">labeled noise</option><option value="none">unlabeled</option>
+            <option value="bcgood">Bombcell GOOD</option><option value="disagree">good ≠ Bombcell GOOD</option></select></label>
+        </header>
+        <div class="tablewrap"><table id="units"><thead><tr>
+          <th data-k="id" class="n">ID</th><th data-k="shank" class="n">Sh</th><th data-k="depth" class="n" title="y of the peak channel">Depth µm</th>
+          <th data-k="n_spikes" class="n">Spikes</th><th data-k="fr_hz" class="n">Hz</th><th data-k="amp" class="n" title="Kilosort template amplitude">Amp</th>
+          <th data-k="isi_viol" class="n" title="Inter-spike intervals under 1.5 ms">ISI&lt;1.5ms</th><th data-k="presence_ratio" class="n" title="Fraction of time bins with spikes">Presence</th>
+          <th data-k="ks_contam" class="n" title="Kilosort's ContamPct">KS cont.</th><th data-k="ks_label">KS</th><th data-k="bc_label">Bombcell</th><th data-k="label">Label</th>
+        </tr></thead><tbody></tbody></table></div>
+      </div>
+      <div class="card unit" id="unit">
+        <header><h2 id="unit-title">Unit</h2><span class="note" id="unit-note"></span></header>
+        <div class="labelbar" role="group" aria-label="Label this unit">
+          <button data-label="good">Good <kbd>G</kbd></button><button data-label="mua">MUA <kbd>M</kbd></button><button data-label="noise">Noise <kbd>N</kbd></button><button data-label="">Clear</button>
+          <label class="note"><input type="checkbox" id="advance" checked> go to the next unit after labeling</label>
+        </div>
+        <p class="note keys"><kbd>↑</kbd><kbd>↓</kbd> move through the list · labels save to <code>cluster_group.tsv</code> at once</p>
+        <div class="views">
+          <figure><figcaption id="wave-cap">Waveforms</figcaption><div class="fig" id="wave"></div></figure>
+          <div class="views2">
+            <figure><figcaption>Autocorrelogram, ±50 ms <span class="note">(shaded: ±1.5 ms)</span></figcaption><div class="fig" id="acg"></div></figure>
+            <figure><figcaption>Amplitude over time <span class="note">(Kilosort, per spike)</span></figcaption><div class="fig" id="amps"></div></figure>
+          </div>
+        </div>
+        <div id="bcpanel"></div>
+      </div>
+    </div>
+  </div>
 </section>
 <script src="/static/app.js"></script>
 </body>

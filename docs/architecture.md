@@ -29,7 +29,12 @@ falknerephys/
                          select_device (GPU auto-pick,
                          CPU fallback with a warning), ks4_out_dir, is_sorted, find_bins_no_ks,
                          PROBE_MAP_DIR
-  bombcell.py      54    [lab glue] run_bombcell, good_units, compare_bombcell_manual (bombcell imported lazily)
+  bombcell.py     163    [lab glue] run_bombcell, run_on_sorting (raw found next to the sorting; refuses without),
+                         read_results / good_units (saved CSVs, by cluster ID, no bombcell import),
+                         explain_unit (0.89's tests per unit), compare_bombcell_manual
+  curation.py     232    [lab] "Phy-lite": sorting_clock, unit_metrics (n, rate, ISI violations, presence,
+                         KS contam/label, peak channel/depth/shank), unit views (autocorrelogram,
+                         amplitude_series, template_waveforms, raw_waveforms, nearest_channels), phy_command
   trials.py        31    [lab, legacy] split_trials_from_daq (to be rewritten on io/sync + timeseries)
   modeling.py     635    [lab] decoders, GLM, embeddings, Bayesian decoder, Granger,
                          functional connectivity, mutual information, simulators
@@ -38,14 +43,16 @@ falknerephys/
   rawview.py     101    [lab] raw-data views for inspection: filter_window (high-pass + CAR of a probe window),
                          minmax_columns (reduce to screen width), envelope (whole-file DAQ min/max)
   gui/                   [lab] web GUI, optional (`gui` extra); the library never imports it (see features/web-gui.md)
-    server.py     229    FastAPI JSON API over the library + static page; serve()
+    server.py     388    FastAPI JSON API over the library + static page; serve()
     jobs.py       102    JobManager: pipeline steps as subprocesses, log kept per job, cancel
-    tasks.py       38    job process entry point; whitelist of library calls (kilosort)
+    tasks.py       43    job process entry point; whitelist of library calls (kilosort, bombcell)
     static/              index.html, app.js, style.css (presentation only, no analysis)
   io/
     recording.py  155    [lab] find/check recording files per features/recording-format.md:
                          read_meta, check_bin, find_sorting(s), probe_files_for_sorting (stdlib only)
-    spikes.py     101    [lab] load_phy: Phy-format folder -> SpikeTrains (numpy + timeseries only)
+    spikes.py     268    [lab] load_phy: Phy-format folder -> SpikeTrains (numpy + timeseries only);
+                         Phy's label file: read_labels, write_labels, labels_curated; read_cluster_tsv
+                         (by header); cluster_metadata (peak channel/depth/shank from templates); unwhiten
     spikeglx.py   326    [lab] SpikeGLX reader (numpy only): Stream per .bin/.meta (imec, OneBox, NI-DAQ),
                          channel groups, per-column int16 -> uV/V from .meta (readSGLX rules),
                          memmap, analog() -> TimeSeries, digital words; find_streams
@@ -73,8 +80,9 @@ tests/
   test_sync_io.py        io/sync.py edges, sources, clock fit, OneBox->probe alignment; run_ks4 saving edges
   test_spikeglx_io.py    io/spikeglx.py groups and gains (NP1, NP1 partial save, NP2, OneBox, NI); io/probe.py
   test_gui.py            rawview.py, the GUI's JSON API (FastAPI TestClient) and job runner
+  test_curation.py       io.spikes labels/metadata, curation.py, bombcell result reading, the Curation tab's API
   test_gui_split.py      GUI/library boundary: no library -> gui imports, public names only, headless imports
-  test_real_data.py      io/, rawview and the GUI API on the real example clip (skipped if absent)
+  test_real_data.py      io/, rawview, the GUI API and curation (read-only) on the real example clip (skipped if absent)
   sglx_fixtures.py       (helper) small realistic SpikeGLX .bin/.meta writers
 tools/
   vendor_unitmatch.py    rebuilds vendor/unitmatch/ from upstream + patches
@@ -98,14 +106,16 @@ Arrows point from importer to imported. Only `falknerephys` modules are shown.
 
  gui/server.py --> rawview.py --> timeseries.py
                --> io/spikeglx.py, io/recording.py; io/probe.py and kilosort4.py lazily (per endpoint)
- gui/tasks.py --(lazy, in the job process)--> kilosort4.py
+ gui/server.py --(lazy, per endpoint)--> curation.py, bombcell.py (results only), io/spikes.py
+ gui/tasks.py --(lazy, in the job process)--> kilosort4.py, bombcell.py
 
  io/whitematter.py ---> io/spikes.py ---------------------------> timeseries.py  <-- modeling.py
    (load_phy)                                                          ^
  demos/wm_import_demo --> io/whitematter, io/spikes, plotting          |
  demos/glm_demo --------> demos/wm_import_demo, modeling --------------+
 
- io/spikes.py --(lazy, use_bombcell only)-------------> bombcell.py --(lazy)--> io/spikes.py, plotting.py
+ io/spikes.py --(lazy, use_bombcell only)-------------> bombcell.py --(lazy)--> io/spikes.py, io/recording.py, plotting.py
+ curation.py --> io/spikes.py, timeseries.py; io/recording.py lazily
  kilosort4.py --(top-level)---------------------------> io/sync.py, io/recording.py, io/spikeglx.py, io/probe.py
  io/sync.py, io/probe.py --> io/spikeglx.py --> io/recording.py, timeseries.py
 
@@ -150,7 +160,10 @@ Structural problems visible in this graph (tracked below):
   spike_times.npy, spike_clusters.npy, cluster_group.tsv,        |
   cluster_info.tsv (after Phy curation), templates, ...          |
         |                                                        |
-        |  bombcell.run_bombcell  -> <phy>/bombcell/             |
+        |  manual labels: Phy, or io.spikes.write_labels (GUI    |
+        |   Curation tab) -> cluster_group.tsv (cluster_id,group)|
+        |  bombcell.run_bombcell  -> <phy>/bombcell/ + cluster_*.tsv
+        |   (read back by bombcell.read_results, by cluster ID)  |
         |  unitmatch.run_unitmatch / run_deepunitmatch           |
         |   (take a Phy folder or a recording root; raw .ap.bin  |
         |    found next to the Phy folder via io/recording)      |
@@ -252,7 +265,7 @@ Steps from the review, in order. Status: `todo`, `in progress`, `done`. Mark ite
 | 4 | Build sync as a lab module; validate against TPrime | in progress | 2026-12-09: `io/sync.py` edges for all stream types, matching and `Clock` fit, synthetic tests. Still todo: TPrime check on a real recording (`example0` was recorded with sync disabled, so it can't be used) |
 | 5 | Leave preprocessing to KS4; log every KS4 setting with output | todo | SI `phase_shift` / bad channels for inspection only |
 | 6 | Rewrite `run_ks4` to call `run_kilosort` directly: `fs` from `imSampRate`, per-probe output folder, KS4 version recorded; DREDge LF cross-check | in progress | 2026-12-09: `fs`, `n_chan_bin` and probe from `.meta`; per-probe folder `<stem>.imecN_kilosort4/`. Still todo: KS4 version/provenance, DREDge |
-| 7 | Own summary metrics, matched to Bombcell | todo | |
+| 7 | Own summary metrics, matched to Bombcell | in progress | 2026-12-10: `curation.unit_metrics` (n spikes, rate, ISI violations < 1.5 ms, presence ratio with Bombcell's 60 s bins), for the GUI's Curation tab; not yet matched to Bombcell's definitions (Hill contamination, amplitude cutoff, SNR) |
 | 8 | Validate once with hybrid ground truth (separate env, SI `generation`) | todo | SI only in that throwaway env, never in `requirements.txt` |
 
 Analysis-library steps, from the pynapple review:
@@ -275,7 +288,7 @@ External-engine pinning steps, from the Kilosort4, Bombcell and UnitMatch review
 | K3 | KS4 regression test on a GPU machine (OSF snippet + lab NP2.0 4-shank snippet), tolerances 2.5% spikes / 5% units | todo | Lab snippet candidate: `example0` (62 s NP2013 4-shank, 2026-12-10) |
 | K4 | Re-sort (or re-curate for over-splits) every session sorted with KS 4.1.5–4.1.7 | todo | |
 | B1 | Pin `bombcell==0.89` by hash; add `psutil` to `requirements.txt` | in progress | 2026-12-09: version pin and `psutil` added; hash pin still needs a lock file (`install_requires` can't carry hashes) |
-| B2 | Versioned `bombcell_params.yaml`; wrapper checks version, fails if raw extraction didn't run, reads labels by cluster ID, writes `bombcell_provenance.json` | todo | Overlaps step 1's "Bombcell units by array position" |
+| B2 | Versioned `bombcell_params.yaml`; wrapper checks version, fails if raw extraction didn't run, reads labels by cluster ID, writes `bombcell_provenance.json` | in progress | 2026-12-10: labels read by cluster ID (`read_results`); `run_on_sorting` refuses to run without the `.ap.bin`. Still todo: params file, version check, checking the returned `extractRaw`, provenance |
 | B3 | Bombcell regression test: exact labels on a fixture KS4 folder, plus synthetic edge cases | todo | Then evaluate a post-0.89 commit pin |
 | U1 | Fix shank detection; re-run 4-shank matches | fix done (patch 002), re-runs todo | Earlier 4-shank matches used shank 0's drift everywhere |
 | U2 | `VENDORED.md`; delete stray LSpaper `UnitMatchPy` | done | Written for the v3.7.0 snapshot (U3) instead of the old mixed one |
@@ -288,8 +301,8 @@ Done before the review (for context): `timeseries.py` added; `load_phy` rebuilt 
 ### Step 1 checklist (confirmed bugs)
 
 - [x] OneBox voltage conversion 2× too large (`io/npx.py` `read_onebox_bin`): replaced by `io/spikeglx`, regression test `test_onebox_volts_not_doubled` (2026-12-09)
-- [ ] Bombcell "good" units selected by array position, not cluster ID (`bombcell.good_units`, used by `io.spikes.load_phy`)
-- [ ] `cluster_info.tsv` read by fixed column index; parse by header (`io.spikes.load_phy`)
+- [x] Bombcell "good" units selected by array position, not cluster ID (`bombcell.good_units`, used by `io.spikes.load_phy`): now read from `templates._bc_qMetrics.csv` by `phy_clusterID` (2026-12-10, `test_bombcell_results_by_cluster_id`)
+- [x] `cluster_info.tsv` read by fixed column index; parse by header (`io.spikes.load_phy`): by name since 2026-12-10; Bombcell's `bc_unitType` column shifted Phy's columns (`test_load_phy_reads_cluster_info_by_column_name`)
 - [ ] Decoder scores default to best fold (`selection='max'`); shuffled KFold on time series leaks (`modeling.run_reg_decoder`)
 - [ ] UnitMatch glue: ~~strict `<` drops first unit~~ (fixed: `unitmatch.between_session_matches`); ~~output path mismatch with `run_ks4`~~ (fixed 2026-12-09: `io/recording` finds the sorting and raw files); waveform read/write path mismatch (`unitmatch.prep_raw_unitmatch`), to verify
 - [x] UnitMatch always detects one shank (fixed by vendored patch 002): `get_probe_geometry` reads the column of ones that `paths_from_KS` prepends (`unitmatch.run_unitmatch`; tracked as U1)
@@ -321,3 +334,4 @@ The review also lists unverified findings (in `spikesort`, `io/npx`, `io/whitema
 - 2026-12-09: Replaced the PyQt5 `gui.py` with a browser GUI, `gui/` (FastAPI server, JSON API, static HTML+JS, subprocess job runner) started by `falknerephys -gui [folder]`. Tabs: Recording (streams, filtered traces by probe map, DAQ envelope) and Spike sorting (Kilosort4 as a background job with live log and cancel). New `rawview.py` for the views it serves. fastapi/uvicorn now core requirements (the `gui` extra is gone); PyQt5 removed. `cli` imports bombcell/unitmatch lazily now. Added `tests/test_gui.py`.
 - 2026-12-10: Made the front end / back end split explicit and the GUI optional. fastapi and uvicorn moved from `requirements.txt` to the `gui` extra (`environment.yml` installs `.[gui]`), so `pip install falknerephys` is headless. `gui.missing_dependencies`; `falknerephys -gui` on a headless install exits with the install command. Added `tests/test_gui_split.py` (no library module imports `gui/` or a web package; the GUI uses public names only; the front end calls only `/api/`; core imports and `-gui` work with fastapi blocked). GUI API tests skip without fastapi.
 - 2026-12-10: `example0` is now a 62 s real clip (NP2013 4-shank + OneBox, 1.4 GB, sync disabled), replacing the 44.5 GB recording. Added `tests/test_real_data.py` (discovery, gains and geometry from its `.meta`, raw views, GUI API), skipped where the clip isn't present (`$FALKNEREPHYS_EXAMPLE_DATA`).
+- 2026-12-10: Curation ("Phy-lite") in the GUI. New `curation.py` (unit metrics, autocorrelogram, amplitude over time, template and raw waveforms). `io/spikes.py` gains Phy's label file I/O (`read_labels`, `write_labels` in Phy's `cluster_id<TAB>group` format, `labels_curated` from the header), `read_cluster_tsv`, `cluster_metadata`, `unwhiten`; `load_phy` now reads `cluster_info.tsv` by column name and, without one, takes unit metadata from the templates (was `None`). `bombcell.py` reads saved results by cluster ID without importing bombcell (`read_results`, `good_units` fixed, `explain_unit`), and `run_on_sorting` finds the raw data and refuses without it. GUI: Curation tab, `/api/curation`, `/api/curation/unit`, `POST /api/curation/labels`, `bombcell` job. Two step-1 bugs fixed. Tests `test_curation.py`; `test_real_data.py` no longer assumes the clip is unsorted.

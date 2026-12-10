@@ -1,6 +1,7 @@
 """
 Checks on a short real recording: the lab's example clip, ``example0`` (62 s, NP2013 4-shank on a
-Quad-base headstage + OneBox, SpikeGLX output as written, not sorted).
+Quad-base headstage + OneBox, SpikeGLX output as written; sorted with Kilosort4 on 2026-12-10,
+which the sorting tests need and skip without).
 
 The clip is not in git (1.4 GB). Tests look for it at ``$FALKNEREPHYS_EXAMPLE_DATA``, else at
 ``D:\\ephys_demo_data\\example0`` (lab machine), and skip if it isn't there.
@@ -31,13 +32,22 @@ def streams():
     return find_streams(ROOT)
 
 
-def test_discovery_finds_probe_and_onebox_and_no_sorting(streams):
-    from falknerephys.io.recording import check_bin, find_sortings
+def _sorting():
+    from falknerephys.io.recording import find_sortings
+    found = find_sortings(ROOT)
+    if not found:
+        pytest.skip("example clip not sorted")
+    return found[0]
+
+
+def test_discovery_finds_probe_and_onebox_and_maps_any_sorting_to_the_probe(streams):
+    from falknerephys.io.recording import check_bin, find_sortings, probe_files_for_sorting
     assert set(streams) == {AP, OBX}
     ap, ob = streams[AP], streams[OBX]
     assert (ap.kind, ob.kind) == ("imec", "obx")
     assert check_bin(ap.bin_path) == (1862300, 385)  # fileSizeBytes / (2 * nSavedChans)
-    assert find_sortings(ROOT) == []
+    for ks in find_sortings(ROOT):
+        assert probe_files_for_sorting(ks) == (ap.bin_path, ap.meta_path)
     # Duration from the sample count agrees with SpikeGLX's fileTimeSecs.
     for s in (ap, ob):
         assert s.n_samples / s.fs == pytest.approx(float(s.meta["fileTimeSecs"]), abs=1e-3)
@@ -100,3 +110,35 @@ def test_gui_api_on_the_clip():
     tr = c.get("/api/traces", params={"path": str(ROOT), "stream": AP, "t_start": 30, "t_end": 30.5,
                                       "channels": ",".join(map(str, range(0, 64, 2))), "width": 500}).json()
     assert len(tr["lo"]) == 32 and len(tr["lo"][0]) == 500
+
+
+def test_curation_metrics_and_views_on_the_sorting(streams):
+    """Read-only: nothing is written into the sorting."""
+    from falknerephys import curation
+    from falknerephys.io.spikes import load_phy, read_labels
+    ks = _sorting()
+    before = {p.name: p.stat().st_mtime for p in ks.iterdir()}
+    clock, duration, meta, ap_bin = curation.sorting_clock(ks)
+    assert clock.fs == 30000.0 and duration == pytest.approx(float(streams[AP].meta["fileTimeSecs"]), abs=1e-3)
+    m = curation.unit_metrics(ks, clock, duration)
+    clusters = np.load(ks / "spike_clusters.npy")
+    assert m["n_spikes"].sum() == len(clusters) and m["cluster_id"].tolist() == np.unique(clusters).tolist()
+    assert (m["channel"] >= 0).all() and set(m["shank"].tolist()) <= {0, 1, 2, 3}
+    assert np.nanmax(m["isi_viol"]) <= 1 and ((m["presence_ratio"] > 0) & (m["presence_ratio"] <= 1)).all()
+    # load_phy's metadata (no cluster_info.tsv: from the templates) agrees with the table
+    st = load_phy(str(ks), as_spiketrains=True)
+    good = [c for c, lab in read_labels(ks).items() if lab == "good"]
+    assert st.unit_ids == [str(c) for c in good]
+    if not (ks / "cluster_info.tsv").exists():
+        row = {c: i for i, c in enumerate(m["cluster_id"])}
+        assert st.info["channel"].tolist() == [int(m["channel"][row[c]]) for c in good]
+    # one unit's raw waveforms: the mean's trough is on its peak channel, at the spike time
+    from falknerephys.io.spikeglx import Stream
+    biggest = int(m["cluster_id"][np.nanargmax(m["amp"])])
+    times, idx = curation.unit_spike_times(ks, biggest, clock)
+    chans = curation.nearest_channels(ks, int(m["channel"][m["cluster_id"] == biggest][0]), 12)
+    w, used = curation.raw_waveforms(Stream.open(meta), np.load(ks / "spike_times.npy")[idx],
+                                     np.load(ks / "channel_map.npy")[chans], half_width=41)
+    mean = w.mean(axis=0)
+    assert len(used) > 0 and abs(int(np.argmin(mean.min(axis=0))) - 41) <= 3
+    assert {p.name: p.stat().st_mtime for p in ks.iterdir()} == before

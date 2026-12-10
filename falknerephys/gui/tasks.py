@@ -14,6 +14,11 @@ def kilosort(bin_path, batch_size=60000, num_blocks=5, device="auto"):
     run_ks4([bin_path], batch_size=int(batch_size), num_blocks=int(num_blocks), device=device)
 
 
+def bombcell(phy_path):
+    from falknerephys.bombcell import run_on_sorting
+    run_on_sorting(phy_path, do_plots=False)
+
+
 def _echo(text="", fail=False, sleep=0):  # for tests
     import time
     print(text, flush=True)
@@ -22,7 +27,7 @@ def _echo(text="", fail=False, sleep=0):  # for tests
         raise RuntimeError("asked to fail")
 
 
-TASKS = {"kilosort": kilosort, "echo": _echo}
+TASKS = {"kilosort": kilosort, "bombcell": bombcell, "echo": _echo}
 
 
 def main(argv=None):

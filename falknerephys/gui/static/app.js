@@ -20,16 +20,17 @@ const st = {path: "", rec: null, probe: null, shank: 0, center: 0, nch: 32, win:
 
 // ------------------------------------------------------------------ tabs
 function tab(name) {
-  for (const t of ["recording", "sorting"]) {
+  for (const t of TABS) {
     $("tab-" + t).setAttribute("aria-selected", t === name);
     $("pane-" + t).hidden = t !== name;
   }
   history.replaceState(null, "", "#" + name);
   if (name === "sorting") loadSorting();
+  else if (name === "curation") loadCuration();
   else drawAll();
 }
-$("tab-recording").onclick = () => tab("recording");
-$("tab-sorting").onclick = () => tab("sorting");
+const TABS = ["recording", "sorting", "curation"];
+for (const t of TABS) $("tab-" + t).onclick = () => tab(t);
 
 // ------------------------------------------------------------------ recording
 async function loadRecording(path) {
@@ -57,6 +58,7 @@ async function loadRecording(path) {
   selectProbe(probes[0]);
   if (daqs.length) loadDaq(0);
   if (!$("pane-sorting").hidden) loadSorting();
+  if (!$("pane-curation").hidden) loadCuration();
 }
 
 function probeStream() { return st.rec.streams.find(s => s.name === st.probe); }
@@ -273,16 +275,261 @@ function watchJob(i, id) {
   poll(); st.polls[i] = setInterval(poll, 1000);
 }
 
+// ------------------------------------------------------------------ curation
+const LBL = {good: "Good", mua: "MUA", noise: "Noise"};
+const cur = {info: null, sorting: "", rows: [], sel: null, unit: null, unitReq: 0, sortKey: "shank", sortDir: 1, filter: "all", poll: null};
+
+async function loadCuration(force) {
+  if (!st.rec) { $("cur-empty").hidden = false; $("cur-empty").textContent = "Load a recording first."; $("cur").hidden = true; return; }
+  let rec = st.rec;
+  try { rec = st.rec = await api("/api/recording?" + q({path: st.path})); } catch {}  // refresh: a sort may have finished
+  const list = rec.sortings.map(s => s.path);
+  if (!list.length) { $("cur-empty").hidden = false; $("cur-empty").textContent = "No sorting in this recording yet: run Kilosort4 in the Spike sorting tab."; $("cur").hidden = true; return; }
+  $("cursel").innerHTML = list.map(p => `<option>${esc(p)}</option>`).join("");
+  $("cursel-l").hidden = list.length < 2;
+  const want = list.includes(cur.sorting) ? cur.sorting : list[0];
+  $("cursel").value = want;
+  if (force || want !== cur.sorting || !cur.info) await openSorting(want);
+}
+
+async function openSorting(sorting) {
+  cur.sorting = sorting; cur.info = null; cur.sel = null; cur.unit = null; cur.unitReq++;
+  $("cur-empty").hidden = false; $("cur-empty").textContent = "Computing unit metrics…"; $("cur").hidden = true;
+  let info;
+  try { info = await api("/api/curation?" + q({sorting})); } catch (e) { $("cur-empty").textContent = e.message; return; }
+  if (sorting !== cur.sorting) return;
+  cur.info = info;
+  const u = info.units;
+  cur.rows = u.id.map((id, i) => Object.fromEntries(Object.keys(u).map(k => [k, u[k] ? u[k][i] : null])));
+  $("cur-empty").hidden = true; $("cur").hidden = false;
+  $("phycmd").textContent = info.phy_command;
+  $("bcrun").textContent = info.bombcell ? "Run Bombcell again" : "Run Bombcell";
+  $("bcrun").disabled = !info.has_raw;
+  $("bcrun").title = info.has_raw ? "Bombcell's quality labels (a few minutes)" : "Needs the raw .ap.bin next to the sorting";
+  $("units").querySelector('[data-k="bc_label"]').hidden = !info.bombcell;
+  drawCounts(); drawUnits();
+  if (info.running_job) watchBombcell(info.running_job);
+  const first = visibleRows()[0];
+  if (first) selectUnit(first.id);
+}
+
+function drawCounts() {
+  const c = {good: 0, mua: 0, noise: 0, none: 0};
+  for (const r of cur.rows) c[r.label || "none"]++;
+  const info = cur.info, bc = info.bombcell;
+  $("curcounts").innerHTML = `<b>${cur.rows.length}</b> units · ` +
+    ["good", "mua", "noise"].map(k => `<span class="pill ${k}">${c[k]} ${LBL[k]}</span>`).join(" ") +
+    (c.none ? ` <span class="pill">${c.none} unlabeled</span>` : "") +
+    (bc ? ` · Bombcell: ${bc.counts.good} GOOD, ${bc.counts.mua} MUA, ${bc.counts.noise} NOISE${bc.counts["non-soma"] ? `, ${bc.counts["non-soma"]} NON-SOMA` : ""}` : " · Bombcell not run");
+  $("curstate").textContent = info.curated ? "curated labels" : "Kilosort's automatic labels: not curated yet";
+}
+
+function visibleRows() {
+  const f = cur.filter, k = cur.sortKey, d = cur.sortDir;
+  const keep = r => f === "all" ? true : f === "none" ? !r.label : f === "bcgood" ? r.bc_label === "GOOD" :
+    f === "disagree" ? (r.label === "good") !== (r.bc_label === "GOOD") : r.label === f;
+  const val = r => r[k] === null || r[k] === undefined ? "" : r[k];
+  const tie = (a, b) => a.shank - b.shank || (a.depth || 0) - (b.depth || 0) || a.id - b.id;
+  return cur.rows.filter(keep).sort((a, b) => { const x = val(a), y = val(b); return x < y ? -d : x > y ? d : tie(a, b); });
+}
+
+const fmt = (v, nd) => v === null || v === undefined ? "–" : (+v).toFixed(nd);
+function drawUnits() {
+  const bc = !!cur.info.bombcell;
+  for (const th of $("units").tHead.rows[0].cells) th.dataset.sort = th.dataset.k === cur.sortKey ? (cur.sortDir > 0 ? "asc" : "desc") : "";
+  $("units").tBodies[0].innerHTML = visibleRows().map(r => `
+    <tr data-id="${r.id}" class="${r.id === cur.sel ? "sel" : ""}">
+      <td class="n">${r.id}</td><td class="n">${r.shank}</td><td class="n">${fmt(r.depth, 0)}</td><td class="n">${r.n_spikes}</td>
+      <td class="n">${fmt(r.fr_hz, 1)}</td><td class="n">${fmt(r.amp, 1)}</td><td class="n">${r.isi_viol === null ? "–" : (100 * r.isi_viol).toFixed(1) + "%"}</td>
+      <td class="n">${fmt(r.presence_ratio, 2)}</td><td class="n">${fmt(r.ks_contam, 0)}</td><td>${esc(r.ks_label || "")}</td>
+      ${bc ? `<td>${esc(r.bc_label || "–")}</td>` : ""}<td>${r.label ? `<span class="pill ${r.label}">${LBL[r.label]}</span>` : ""}</td>
+    </tr>`).join("");
+}
+
+$("units").tHead.onclick = e => {
+  const k = e.target.closest("th") && e.target.closest("th").dataset.k; if (!k) return;
+  cur.sortDir = cur.sortKey === k ? -cur.sortDir : 1; cur.sortKey = k; drawUnits();
+};
+$("units").tBodies[0].onclick = e => { const tr = e.target.closest("tr"); if (tr) selectUnit(+tr.dataset.id); };
+$("curfilter").onchange = e => { cur.filter = e.target.value; drawUnits(); };
+$("cursel").onchange = e => openSorting(e.target.value);
+
+async function selectUnit(id) {
+  cur.sel = id;
+  for (const tr of $("units").tBodies[0].rows) tr.classList.toggle("sel", +tr.dataset.id === id);
+  const tr = $("units").querySelector(`tr[data-id="${id}"]`); if (tr) tr.scrollIntoView({block: "nearest"});
+  const r = cur.rows.find(x => x.id === id);
+  $("unit-title").textContent = `Unit ${id}`;
+  $("unit-note").textContent = `shank ${r.shank} · ${fmt(r.depth, 0)} µm · channel ${r.channel} · ${r.n_spikes} spikes`;
+  drawLabelBar();
+  const req = ++cur.unitReq;
+  $("unit").classList.add("loading");
+  try {
+    const d = await api("/api/curation/unit?" + q({sorting: cur.sorting, cluster: id}));
+    if (req !== cur.unitReq) return;
+    cur.unit = d; drawUnitViews();
+  } catch (e) { if (req === cur.unitReq) showMsg(e.message); }
+  finally { if (req === cur.unitReq) $("unit").classList.remove("loading"); }
+}
+
+function drawLabelBar() {
+  const r = cur.rows.find(x => x.id === cur.sel);
+  for (const b of $("unit").querySelectorAll(".labelbar button")) b.setAttribute("aria-pressed", r && (r.label || "") === b.dataset.label && !!b.dataset.label);
+}
+
+async function setLabel(label) {
+  const r = cur.rows.find(x => x.id === cur.sel); if (!r) return;
+  const before = r.label, order = visibleRows().map(x => x.id), at = order.indexOf(r.id);
+  r.label = label || null; drawLabelBar(); drawCounts(); drawUnits();
+  try {
+    const res = await api("/api/curation/labels", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({sorting: cur.sorting, labels: {[r.id]: label || null}})});
+    cur.info.curated = res.curated; drawCounts();
+  } catch (e) { r.label = before; drawLabelBar(); drawCounts(); drawUnits(); showMsg("Label not saved: " + e.message); return; }
+  if ($("advance").checked) {
+    const next = visibleRows().map(x => x.id), i = next.indexOf(r.id);
+    const go = i >= 0 ? next[i + 1] : next[Math.min(at, next.length - 1)];
+    if (go !== undefined) selectUnit(go);
+  }
+}
+for (const b of $("unit").querySelectorAll(".labelbar button")) b.onclick = () => setLabel(b.dataset.label);
+
+function moveSel(step) {
+  const ids = visibleRows().map(x => x.id); if (!ids.length) return;
+  const i = ids.indexOf(cur.sel);
+  selectUnit(ids[Math.max(0, Math.min(ids.length - 1, i < 0 ? 0 : i + step))]);
+}
+document.addEventListener("keydown", e => {
+  if ($("pane-curation").hidden || !cur.info || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target.closest && e.target.closest("input, select, textarea, summary")) return;
+  const k = e.key.toLowerCase();
+  if (k === "arrowdown" || k === "j") { e.preventDefault(); moveSel(1); }
+  else if (k === "arrowup" || k === "k") { e.preventDefault(); moveSel(-1); }
+  else if (k === "g") setLabel("good");
+  else if (k === "m") setLabel("mua");
+  else if (k === "n") setLabel("noise");
+});
+
+function svgFig(id) { const f = $(id); return {f, W: f.clientWidth, H: f.clientHeight}; }
+
+function drawUnitViews() {
+  const d = cur.unit; if (!d || !cur.info || $("pane-curation").hidden || !$("acg").clientWidth) return;
+  drawWave(d); drawAcg(d); drawAmps(d); drawBombcell(d);
+}
+
+function drawWave(d) {
+  const {f, W, H} = svgFig("wave"), w = d.waveforms;
+  if (!w) { f.innerHTML = `<svg><text x="0" y="20">No templates in this sorting.</text></svg>`; return; }
+  const raw = !!w.raw_mean, main = raw ? w.raw_mean : w.template;
+  $("wave-cap").textContent = raw ? `Waveforms: mean of ${w.n_raw} raw spikes (${w.raw.length} shown), Kilosort template (red, scaled to match)` : "Template (no raw .ap.bin: raw spikes not shown)";
+  const xs = [...new Set(w.x)].sort((a, b) => a - b), ys = [...new Set(w.y)].sort((a, b) => a - b);
+  // one time axis for both: sample offsets from the spike time, as the server gives them
+  const nT = w.template[0].length, nR = raw ? main[0].length : nT, s0 = raw ? Math.min(w.raw_start, w.template_start) : w.template_start;
+  const s1 = raw ? Math.max(w.raw_start + nR, w.template_start + nT) : w.template_start + nT, ns = s1 - s0;
+  const cw = (W - 16) / xs.length, rh = (H - 22) / ys.length;
+  const peak = Math.max(...main.map(r => Math.max(...r.map(v => Math.abs(v || 0))))) || 1;
+  const k = rh * 0.9 / peak;  // the biggest deflection fills ~90% of a row
+  // template on raw's scale: match peak-to-peak on the peak channel
+  const pi = main.map(r => Math.max(...r) - Math.min(...r)).reduce((b, v, i, a) => v > a[b] ? i : b, 0);
+  const tpp = Math.max(...w.template[pi]) - Math.min(...w.template[pi]);
+  const tk = raw && tpp ? (Math.max(...main[pi]) - Math.min(...main[pi])) / tpp : 1;
+  const path = (row, scale, ci, start) => {
+    const dx = cw * 0.88 / (ns - 1), x0 = 8 + xs.indexOf(w.x[ci]) * cw + cw * 0.06 + (start - s0) * dx;
+    const y0 = 8 + (ys.length - 1 - ys.indexOf(w.y[ci]) + 0.5) * rh;
+    return row.map((v, j) => `${j ? "L" : "M"}${(x0 + j * dx).toFixed(1)},${(y0 - (v || 0) * scale * k).toFixed(1)}`).join("");
+  };
+  let s = "";
+  if (raw && w.raw) for (const spike of w.raw) s += `<path d="${spike.map((row, ci) => path(row, 1, ci, w.raw_start)).join("")}" stroke="var(--mute)" stroke-width="0.6" opacity="0.35"/>`;
+  if (raw) s += `<path d="${main.map((row, ci) => path(row, 1, ci, w.raw_start)).join("")}" stroke="var(--ink)" stroke-width="1.6"/>`;
+  s += `<path d="${w.template.map((row, ci) => path(row, tk, ci, w.template_start)).join("")}" stroke="var(--red)" stroke-width="1.3" ${raw ? 'stroke-dasharray="4 2"' : ""}/>`;
+  w.channels.forEach((c, ci) => { s += `<text x="${8 + xs.indexOf(w.x[ci]) * cw + 2}" y="${8 + (ys.length - 1 - ys.indexOf(w.y[ci])) * rh + 11}" class="tiny">${c}</text>`; });
+  if (raw) {
+    const bar = [10, 20, 50, 100, 200, 500].find(b => b * k > rh * 0.3) || 500;
+    s += `<path d="M${W - 6},${H - 4}v${-bar * k}" stroke="var(--ink)" stroke-width="2"/><text x="${W - 10}" y="${H - 4}" text-anchor="end">${bar} µV</text>`;
+  }
+  s += `<text x="8" y="${H - 4}">${(ns / w.fs * 1000).toFixed(1)} ms per trace · channel numbers top-left</text>`;
+  f.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${s}</svg>`;
+}
+
+function drawAcg(d) {
+  const {f, W, H} = svgFig("acg"), c = d.acg.counts, n = c.length, B = 18;
+  const max = Math.max(1, ...c), bw = (W - 8) / (2 * n), mid = W / 2, sy = v => (H - B) - v / max * (H - B - 6);
+  let s = `<rect x="${mid - 3 * bw}" y="4" width="${6 * bw}" height="${H - B - 4}" fill="var(--soft)"/>`, p = "";
+  c.forEach((v, i) => {
+    if (!v) return;
+    for (const x of [mid + i * bw, mid - (i + 1) * bw]) p += `M${x.toFixed(1)},${H - B}V${sy(v).toFixed(1)}h${Math.max(0.6, bw - 0.6).toFixed(1)}V${H - B}`;
+  });
+  s += `<path d="${p}" fill="var(--ink)"/><path d="M4,${H - B}H${W - 4}" stroke="var(--rule)"/>`;
+  for (const ms of [-50, -25, 0, 25, 50]) s += `<text x="${mid + ms / d.acg.bin_ms * bw}" y="${H - 3}" text-anchor="${ms < 0 && ms === -50 ? "start" : ms === 50 ? "end" : "middle"}">${ms}${ms === 50 ? " ms" : ""}</text>`;
+  s += `<text x="${W - 4}" y="12" text-anchor="end">${max} max</text>`;
+  f.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${s}</svg>`;
+}
+
+function drawAmps(d) {
+  const {f, W, H} = svgFig("amps"), t = d.amplitude.t, a = d.amplitude.a, L = 34, B = 18;
+  const T = d.duration_s || Math.max(...t, 1), hi = Math.max(...a.filter(v => v !== null), 1);
+  const sx = v => L + v / T * (W - L - 6), sy = v => 6 + (1 - v / hi) * (H - B - 8);
+  let p = "";
+  t.forEach((v, i) => { if (a[i] !== null) p += `M${sx(v).toFixed(1)},${sy(a[i]).toFixed(1)}h1.6`; });
+  const step = [1, 2, 5, 10, 30, 60, 300, 600, 1800].find(s => T / s <= 6) || 3600;
+  let ticks = "";
+  for (let x = 0; x <= T; x += step) ticks += `<text x="${sx(x)}" y="${H - 3}" text-anchor="middle">${step >= 60 ? x / 60 + " min" : x + " s"}</text>`;
+  f.innerHTML = `<svg viewBox="0 0 ${W} ${H}"><path d="${p}" stroke="var(--ink)" stroke-width="1.6" stroke-linecap="round"/>` +
+    `<text x="0" y="12">${hi.toFixed(0)}</text><text x="0" y="${H - B}">0</text>${ticks}</svg>`;
+}
+
+function drawBombcell(d) {
+  const el = $("bcpanel"), b = d.bombcell;
+  if (!cur.info.bombcell) { el.innerHTML = `<p class="note">Bombcell hasn't been run on this sorting. ${cur.info.has_raw ? "Run it from the bar above to see its label and the tests behind it." : "It needs the raw .ap.bin, which isn't next to this sorting."}</p>`; return; }
+  if (!b) { el.innerHTML = `<p class="note">Bombcell has no label for this unit (empty template).</p>`; return; }
+  const v = x => x === null ? "NaN" : typeof x === "number" ? (Math.abs(x) >= 100 || Number.isInteger(x) ? x.toFixed(0) : x.toPrecision(3)) : esc(x);
+  const res = t => t.fails === null ? `<span class="note">n/a</span>` : t.fails ? `<b class="bad">fails → ${t.label}</b>` : "passes";
+  el.innerHTML = `<h3>Bombcell: <span class="pill bc">${esc(b.label)}</span></h3>
+    <table class="bctests"><thead><tr><th>Test</th><th class="n">Value</th><th>Fails if</th><th>Result</th></tr></thead><tbody>
+    ${b.tests.map(t => `<tr class="${t.fails ? "failrow" : ""}"><td>${esc(t.metric)}</td><td class="n">${v(t.value)}</td><td>${t.test} ${v(t.threshold)}</td><td>${res(t)}</td></tr>`).join("")}
+    </tbody></table>
+    <p class="note">The label is Bombcell's own; the rows show which of its 0.89 tests the unit fails. NaN passes every MUA test in 0.89 (n/a here). NON-SOMA comes from separate waveform-shape rules not listed.</p>`;
+}
+
+$("bcrun").onclick = async () => {
+  try {
+    const job = await api("/api/jobs", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({task: "bombcell", kwargs: {phy_path: cur.sorting}})});
+    $("bclog").textContent = ""; watchBombcell(job.id);
+  } catch (e) { showMsg(e.message); }
+};
+
+function watchBombcell(id) {
+  $("bcjob").hidden = false; $("bcrun").disabled = true; $("bccancel").hidden = false;
+  $("bccancel").onclick = () => api(`/api/jobs/${id}/cancel`, {method: "POST"}).catch(e => showMsg(e.message));
+  let since = 0; const sorting = cur.sorting, log = $("bclog");
+  clearInterval(cur.poll);
+  const poll = async () => {
+    let j;
+    try { j = await api(`/api/jobs/${id}?since=${since}`); } catch (e) { $("bcstat").textContent = e.message; return; }
+    since = j.next;
+    if (j.lines.length) { log.textContent += j.lines.join("\n") + "\n"; log.scrollTop = log.scrollHeight; }
+    $("bcstat").textContent = `Bombcell job ${j.id}: ${j.status} · ${(((j.ended || Date.now() / 1000) - j.started) / 60).toFixed(1)} min`;
+    if (j.status !== "running") {
+      clearInterval(cur.poll); $("bccancel").hidden = true; $("bcrun").disabled = false;
+      if (j.status === "done" && sorting === cur.sorting) { const sel = cur.sel; await openSorting(sorting); if (sel !== null) selectUnit(sel); }
+    }
+  };
+  poll(); cur.poll = setInterval(poll, 1000);
+}
+
 // ------------------------------------------------------------------ start
 const ro = new ResizeObserver(() => drawAll());
 ro.observe($("trace")); ro.observe($("daq"));
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawAll);
+const ro2 = new ResizeObserver(() => drawUnitViews());
+ro2.observe($("wave")); ro2.observe($("acg"));
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { drawAll(); drawUnitViews(); });
 (async () => {
   let start = "";
   try { start = (await api("/api/config")).default_path; } catch {}
   try { start = start || localStorage.getItem("fe-path") || ""; } catch {}
   $("path").value = start;
-  tab(location.hash === "#sorting" ? "sorting" : "recording");
+  tab(TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "recording");
   if (start) loadRecording(start);
 })();
 }

@@ -1,6 +1,6 @@
 /* Lab-instrument look: steel ground, white panels, black ink, red for selection and Run.
    System fonts only, so the GUI works offline on lab machines. */
-:root{color-scheme:light dark;--bg:light-dark(#d5dbe0,#16191c);--panel:light-dark(#ffffff,#1f2327);--ink:light-dark(#121417,#e8ebee);--mute:light-dark(#59626b,#98a1aa);--rule:light-dark(#c3cad1,#30363c);--red:#e8251a;--soft:light-dark(#eef1f3,#262b30)}
+:root{color-scheme:light dark;--good:light-dark(#17773a,#4cc27a);--mua:light-dark(#a35f00,#e0a040);--bg:light-dark(#d5dbe0,#16191c);--panel:light-dark(#ffffff,#1f2327);--ink:light-dark(#121417,#e8ebee);--mute:light-dark(#59626b,#98a1aa);--rule:light-dark(#c3cad1,#30363c);--red:#e8251a;--soft:light-dark(#eef1f3,#262b30)}
 *{box-sizing:border-box;min-width:0}
 html,body{margin:0}
 body{background:var(--bg);color:var(--ink);font:15px/1.5 "Segoe UI",system-ui,-apple-system,sans-serif}
@@ -55,5 +55,52 @@ code{font:12.5px ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
 .status{font-size:13px;color:var(--mute)}
 pre{background:var(--soft);border-radius:6px;padding:8px 10px;font:12px/1.45 ui-monospace,Consolas,monospace;height:260px;overflow:auto;margin:12px 0 0;white-space:pre-wrap}
 svg text{font:12px "Segoe UI",system-ui,sans-serif;fill:var(--mute)}
+/* curation */
+.curbar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-bottom:14px}
+.curbar label{font-size:13px;color:var(--mute);display:flex;gap:6px;align-items:center}
+.curbar select{max-width:56ch}
+.counts{font-size:14px}
+.grow{flex:1}
+.phy{font-size:13px;flex-basis:100%}
+.phy summary{cursor:pointer;color:var(--mute)}
+.phy p{margin:6px 0;max-width:80ch}
+.bcjob{margin-bottom:14px}.bcjob pre{height:160px}
+.pill{display:inline-block;padding:0 7px;border-radius:10px;font-size:12px;font-weight:600;border:1px solid var(--rule);line-height:18px;white-space:nowrap}
+.pill.good{background:var(--good);border-color:var(--good);color:#fff}
+.pill.mua{color:var(--mua);border-color:var(--mua)}
+.pill.noise{color:var(--mute);text-decoration:line-through}
+.pill.bc{font-size:14px}
+.curgrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:14px;align-items:start}
+.tablewrap{max-height:calc(100vh - 260px);min-height:300px;overflow:auto}
+#units{font-size:12.5px}
+#units thead th{position:sticky;top:0;background:var(--panel);cursor:pointer;user-select:none}
+#units th.n{text-align:right}
+#units th[data-sort=asc]::after{content:" ▲";font-size:9px}#units th[data-sort=desc]::after{content:" ▼";font-size:9px}
+#units tbody tr{cursor:pointer}
+#units tbody tr:hover{background:var(--soft)}
+#units tbody tr.sel{background:var(--soft);box-shadow:inset 3px 0 0 var(--red)}
+#units td{padding:3px 5px}
+.unit.loading .views{opacity:.55}
+.labelbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.labelbar button[aria-pressed=true]{background:var(--ink);color:var(--panel);border-color:var(--ink)}
+.labelbar button[data-label=good][aria-pressed=true]{background:var(--good);border-color:var(--good);color:#fff}
+.labelbar label{display:flex;gap:6px;align-items:center;margin-left:6px}
+kbd{font:11px ui-monospace,Consolas,monospace;border:1px solid var(--rule);border-radius:3px;padding:0 4px;margin-left:4px;opacity:.8}
+.keys{margin:8px 0 4px}.keys kbd{margin:0 2px 0 0}
+.views{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;margin-top:6px}
+.views2{display:grid;gap:12px}
+figure{margin:0}
+figcaption{font-size:13px;color:var(--mute);margin-bottom:4px}
+#wave{height:340px}#acg{height:150px}#amps{height:150px}
+svg text.tiny{font-size:10px}
+#wave path{fill:none}
+#bcpanel{margin-top:14px}
+#bcpanel h3{font-size:15px;margin:0 0 6px}
+.bctests{font-size:12.5px;max-width:640px}
+.bctests td,.bctests th{padding:3px 6px}
+.bad{color:var(--red)}
+.failrow td:first-child{box-shadow:inset 3px 0 0 var(--red)}
+@media(max-width:1100px){.curgrid{grid-template-columns:minmax(0,1fr)}.tablewrap{max-height:360px}}
+@media(max-width:700px){.views{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:900px){.rec{grid-template-columns:minmax(0,1fr)}.rec .card:first-child{order:1}}
 @media(max-width:600px){.scope{grid-template-columns:minmax(0,1fr)}#probe{min-height:200px}#trace{min-height:380px}}

@@ -24,7 +24,7 @@ conda activate FalknerEphys
   - `falknerephys -gui [recording_folder] [-port 8765]` starts the browser GUI on localhost (needs the `gui` extra; without it, it exits with the install command).
   - With no flags, it prints `resources/version.txt`.
 - Demos: `from falknerephys.demos import wm_import_demo; wm_import_demo.run_demo()` uses bundled data in `demos/wm/`. This is a **legacy** White Matter example. That recording system is no longer used in the lab, so don't treat it as the typical data layout (see below).
-- Tests (pytest) live in `tests/`. They currently cover `timeseries.py`, `rawview.py` and the web GUI's API and jobs, the GUI/library split (`test_gui_split.py`), `io.spikes.load_phy` (against a synthetic Phy folder), `unitmatch.py`, and Kilosort4 device selection plus the torch installer and `setup_env.py` (with simulated GPUs and conda). Run with `python -m pytest tests` or a single test with `python -m pytest tests/test_timeseries.py::test_align_mixed_streams_shared_clock`. For untested modules, check changes by running them on synthetic data. `tests/test_real_data.py` runs on the real example clip (below) and skips where it isn't present. `modeling.py` has simulators (`circ_random_walk`, `generate_spikes_from_behavior`, `simulate_decomp`).
+- Tests (pytest) live in `tests/`. They currently cover `timeseries.py`, `rawview.py` and the web GUI's API and jobs, curation (`test_curation.py`: labels, metrics, Bombcell results by cluster ID), the GUI/library split (`test_gui_split.py`), `io.spikes.load_phy` (against a synthetic Phy folder), `unitmatch.py`, and Kilosort4 device selection plus the torch installer and `setup_env.py` (with simulated GPUs and conda). Run with `python -m pytest tests` or a single test with `python -m pytest tests/test_timeseries.py::test_align_mixed_streams_shared_clock`. For untested modules, check changes by running them on synthetic data. `tests/test_real_data.py` runs on the real example clip (below) and skips where it isn't present. `modeling.py` has simulators (`circ_random_walk`, `generate_spikes_from_behavior`, `simulate_decomp`).
 - Run Python from the `FalknerEphys` conda env (activate it, or call `<conda_root>/envs/FalknerEphys/python`). The base env lacks kilosort and other dependencies.
 
 ## Architecture
@@ -44,10 +44,12 @@ The pipeline is a set of flat modules under `falknerephys/`. Each stage hands of
    - `kilosort4.py` is the Kilosort interface. `run_ks4` wraps Kilosort4 and writes `<stem>.imec<N>_kilosort4/` next to each `.ap.bin` (`ks4_out_dir`; before 2026-12-09 the `.imec<N>` was dropped, so flat two-probe folders clashed). `find_bins_no_ks` skips bins that already have a sorting, judged per probe by `is_sorted` (old names count). Only this module imports `kilosort`; other modules import `kilosort4` inside functions so `load_phy` stays light.
    - `run_ks4` picks its device with `select_device`: the CUDA GPU with the most free memory. With no usable GPU it sorts on the CPU, so CPU-only lab machines work as they are, but it warns with the cause (e.g. NVIDIA GPU but CPU-only torch) and the fix. `require_gpu=True` (CLI `-gpu`) raises instead. Never let it fall back to the CPU silently, as Kilosort does on its own.
    - After each sort `run_ks4` saves the probe's sync pulse times into the Phy folder (`sync_rising_samples.npy`, via `io/sync.py`), so spikes can be aligned to DAQ signals after the raw `.ap.bin` is deleted.
-   - `bombcell.py`: `run_bombcell` writes a `bombcell/` subfolder inside the Phy dir; `good_units` reads its GOOD labels; `compare_bombcell_manual`. The `bombcell` package is imported inside functions.
+   - `bombcell.py`: `run_bombcell` writes a `bombcell/` subfolder inside the Phy dir (`run_on_sorting` finds the raw data and refuses without it); `read_results`/`good_units` read its CSVs by cluster ID, never row position, without importing bombcell; `explain_unit`; `compare_bombcell_manual`. The `bombcell` package is imported only to run it.
+   - `curation.py`: "Phy-lite" for the GUI's Curation tab: `unit_metrics`, autocorrelogram, amplitude over time, template and raw waveforms. Not a Phy rewrite: merges and splits stay in Phy (see `docs/features/web-gui.md`, "Curation tab").
    - `unitmatch.py`: `run_unitmatch` / `run_deepunitmatch` track units across two sessions; they wrap `match_sessions` (any number of sessions), which writes `unitmatch_provenance.json`, `match_prob.npy` and `unit_ids.csv`. `prep_raw_unitmatch` and `match_sessions` take Phy folders (or a recording folder holding exactly one) and find the raw `.ap.bin`/`.ap.meta` next to the Phy folder with `io/recording.py`, any run name.
 3. **Loading spikes** (`io/spikes.py`)
    - `load_phy` is the central loader. It keeps only "good" units, taken from `cluster_group.tsv` or from Bombcell when `use_bombcell=True`, and converts samples to seconds through a `Clock`. You can pass `ephys_hz`/`offset_s`, or a fitted `clock=`.
+   - Labels live in Phy's `cluster_group.tsv` (`read_labels`, `write_labels`). Kilosort4 pre-fills it with its own labels under the header `KSLabel`; Phy and `write_labels` use `group`, which is how `labels_curated` tells them apart. So `load_phy` on an uncurated sorting returns Kilosort's "good" units.
    - `as_spiketrains=True` returns a `SpikeTrains` with per-unit `info` (amp, depth, shank, channel). The default legacy return is `(unit_dict, amps, depths, shanks, chans)`, where `unit_dict` is `{unit_id_str: spike_times_s}`.
 4. **Rate conversion**
    - `SpikeTrains.bin` and `SpikeTrains.firing_rate` produce a `(time × units)` `TimeSeries`. Its `.data` is the input to modeling.
@@ -107,7 +109,7 @@ When designing new pipelines, treat alignment as a first-class, reusable compone
 ### Example data
 
 - **Current example: `example0`**, a 62 s clip of a real recording (since 2026-12-10, replacing a 32 min, 44.5 GB one): NP2013 4-shank `.ap.bin`/`.ap.meta` (1.4 GB, Quad-base headstage, `imMaxInt` 2048) + OneBox `obx0`, SpikeGLX output as written, unsorted. Not in git. On the lab machine at `D:\ephys_demo_data\example0`; elsewhere set `FALKNEREPHYS_EXAMPLE_DATA`. `tests/test_real_data.py` uses it, taking expected values from its `.meta`.
-  - It was recorded with sync disabled (`syncSourceIdx=0`), so it can't test sync alignment. There is no sorting of it yet.
+  - It was recorded with sync disabled (`syncSourceIdx=0`), so it can't test sync alignment. Sorted with Kilosort4 on 2026-12-10 (labels not curated); `test_real_data.py` checks curation on it read-only.
 - The White Matter demo (`demos/wm/`, `io/whitematter.py`) is legacy but still a reference for multi-stream design: DAQ `.h5`, SLEAP `.h5`, and Phy output in one folder. It is not representative of current lab data.
 
 ### Recording format
@@ -162,4 +164,4 @@ In short:
 ## Gotchas
 
 - Bundled package files (probe maps, resources, demo data) must be found through paths built from `__file__` (see `kilosort4.PROBE_MAP_DIR`), never relative to the CWD. They also need listing in `MANIFEST.in` to ship in a non-editable install.
-- `load_phy` reads unit metadata from fixed column indices of `cluster_info.tsv`, which Phy writes after manual curation. If the file is missing, the metadata comes back as `None` (or an empty `info`).
+- `load_phy` reads unit metadata from `cluster_info.tsv` by column name (Phy writes it after curation; Bombcell's extra columns move Phy's). Without it, the metadata comes from the templates (`io.spikes.cluster_metadata`); it is `None` (empty `info`) only if there are no templates either.
