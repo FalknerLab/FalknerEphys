@@ -17,7 +17,9 @@ import torch
 from kilosort import run_kilosort
 from kilosort.io import load_probe, save_to_phy
 
+from falknerephys.io.probe import ks4_probe
 from falknerephys.io.recording import is_sorting, probe_files_for_sorting
+from falknerephys.io.spikeglx import Stream
 from falknerephys.io.sync import save_sync_edges
 
 PROBE_MAP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'io', 'probe_chan_maps')
@@ -136,6 +138,11 @@ def run_ks4(imec_data_paths=None, npx_probe=None, probe_name=None, bad_channels=
     """
     Sort each ``.ap.bin`` with Kilosort4 into ``<bin_stem>_kilosort4/`` next to it (:func:`ks4_out_dir`).
 
+    Each binary's ``.meta`` is required and read before any sorting starts: Kilosort's ``fs``
+    is the calibrated ``imSampRate`` and ``n_chan_bin`` is ``nSavedChans`` (``n_chans``, if
+    given, must agree). The channel map comes from the ``.meta`` too (``io.probe.ks4_probe``)
+    unless ``npx_probe`` names a bundled map ('3A', '3B1', '3B2', 'NP2') or a probe file.
+
     ``device`` and ``require_gpu`` go to :func:`select_device`: by default this uses the GPU
     when there is one and the CPU, with a warning, otherwise. The device is chosen before
     anything else, so its message (and any ``require_gpu`` failure) comes before the dialogs.
@@ -154,40 +161,25 @@ def run_ks4(imec_data_paths=None, npx_probe=None, probe_name=None, bad_channels=
         fold_paths = askopendirnames(title='Select folders to process')
         imec_data_paths = find_bins_no_ks(fold_paths)
 
-    auto_chan_n = 385
-    match npx_probe:
-        case '3A':
-            probe = load_probe(os.path.join(PROBE_MAP_DIR, 'neuropixPhase3A_kilosortChanMap.mat'))
-            auto_chan_n = 385
-        case '3B1':
-            probe = load_probe(os.path.join(PROBE_MAP_DIR, 'neuropixPhase3B1_kilosortChanMap.mat'))
-            auto_chan_n = 385
-        case '3B2':
-            probe = load_probe(os.path.join(PROBE_MAP_DIR, 'neuropixPhase3B2_kilosortChanMap.mat'))
-            auto_chan_n = 385
-        case 'NP2':
-            probe = load_probe(os.path.join(PROBE_MAP_DIR, 'NP2_kilosortChanMap.mat'))
-            auto_chan_n = 385
-        case None:
-            from tkfilebrowser import askopenfilename  # dialog only on the interactive path
-            probe_file = askopenfilename(
-                title="Select channel map file",
-                filetypes=(("JSON", "*.json"), ("Matlab", "*.mat"), ("All files", "*.*")))
-            probe = load_probe(probe_file)
-        case _:
-            probe = load_probe(npx_probe)
+    # Check every binary's .meta before sorting any: rate, channel count and probe come from it.
+    streams = [Stream.open(f) for f in imec_data_paths]
+    for f, s in zip(imec_data_paths, streams):
+        if s.kind != 'imec' or s.band != 'ap':
+            raise ValueError(f"{f} is not an imec AP stream ({s.name})")
+        if n_chans is not None and n_chans != s.n_chans:
+            raise ValueError(f"n_chans={n_chans}, but {s.meta_path.name} says nSavedChans={s.n_chans}")
 
-    if n_chans is None:
-        n_chans = auto_chan_n
-
-    settings = {'n_chan_bin': n_chans,
-                'batch_size': batch_size,
-                'nblocks': num_blocks}
+    fixed_probe = None if npx_probe is None else _named_probe(npx_probe)
 
     phy_results = []
-    for f in imec_data_paths:
+    for f, stream in zip(imec_data_paths, streams):
+        probe = fixed_probe if fixed_probe is not None else ks4_probe(stream.meta_path)
+        settings = {'n_chan_bin': stream.n_chans,
+                    'fs': stream.fs,
+                    'batch_size': batch_size,
+                    'nblocks': num_blocks}
         out_dir = ks4_out_dir(f)
-        print(f"Run ks on {f} --> save to {out_dir}")
+        print(f"Run ks on {f} ({stream.n_chans} channels at {stream.fs} Hz) --> save to {out_dir}")
         ks_out = run_kilosort(settings, probe=probe, probe_name=probe_name, filename=f, results_dir=out_dir,
                               do_CAR=True, save_extra_vars=True, save_preprocessed_copy=False, bad_channels=bad_channels,
                               verbose_console=True, clear_cache=True, device=dev)
@@ -201,6 +193,15 @@ def run_ks4(imec_data_paths=None, npx_probe=None, probe_name=None, bad_channels=
                           stacklevel=2)
         phy_results.append(phy_res)
     return phy_results
+
+
+def _named_probe(npx_probe):
+    """A bundled channel map by name ('3A', '3B1', '3B2', 'NP2') or a probe file path."""
+    named = {'3A': 'neuropixPhase3A_kilosortChanMap.mat', '3B1': 'neuropixPhase3B1_kilosortChanMap.mat',
+             '3B2': 'neuropixPhase3B2_kilosortChanMap.mat', 'NP2': 'NP2_kilosortChanMap.mat'}
+    if npx_probe in named:
+        return load_probe(os.path.join(PROBE_MAP_DIR, named[npx_probe]))
+    return load_probe(npx_probe)
 
 
 def ks4_out_dir(bin_path):

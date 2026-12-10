@@ -5,7 +5,6 @@ with open("requirements.txt") as f:
 
 # Planned integrations, pinned per docs/reviews/2026-12-09-dependency-audit.md.
 extras = {
-    "si": ["spikeinterface==0.106.0", "neo==0.14.6", "probeinterface==0.5.0"],
     "analysis": ["pynapple==0.11.4"],
     "gui": ["fastapi>=0.115", "uvicorn"],
 }

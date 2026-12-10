@@ -4,20 +4,18 @@ import pytest
 
 from falknerephys.io.recording import (check_bin, find_sorting, find_sortings, probe_files_for_sorting,
                                        read_meta)
+from sglx_fixtures import write_imec
 
 N_CHANS, N_SAMPLES = 385, 100
 
 
 def write_probe(folder, stem, n_samples=N_SAMPLES, write_bin=True, size_bytes=None):
-    """A SpikeGLX-style <stem>.ap.bin + .ap.meta pair; returns (bin, meta)."""
-    folder.mkdir(parents=True, exist_ok=True)
-    bin_path, meta_path = folder / f"{stem}.ap.bin", folder / f"{stem}.ap.meta"
-    nbytes = n_samples * N_CHANS * 2
-    meta_path.write_text(f"typeThis=imec\nimSampRate=30000.12\nnSavedChans={N_CHANS}\n"
-                         f"fileSizeBytes={nbytes if size_bytes is None else size_bytes}\n~imroTbl=(0,384)\n")
-    if write_bin:
-        np.zeros((n_samples, N_CHANS), dtype=np.int16).tofile(bin_path)
-    return bin_path, meta_path
+    """A SpikeGLX NP1 <stem>.ap.bin + .ap.meta pair (385 channels); returns (bin, meta)."""
+    bin_path = write_imec(folder, stem=stem, n_samples=n_samples, fs=30000.12,
+                          **({} if size_bytes is None else {"fileSizeBytes": size_bytes}))
+    if not write_bin:
+        bin_path.unlink()
+    return bin_path, bin_path.with_suffix(".meta")
 
 
 def write_sorting(folder, dat_path=None):
@@ -31,7 +29,7 @@ def write_sorting(folder, dat_path=None):
 def test_read_meta_strips_tilde(tmp_path):
     _, meta = write_probe(tmp_path, "run_g0_t0.imec0")
     md = read_meta(meta)
-    assert md["imroTbl"] == "(0,384)" and md["imSampRate"] == "30000.12"
+    assert md["imroTbl"].startswith("(0,384)(0 0 0 500 250 1)") and md["imSampRate"] == "30000.12"
 
 
 def test_folder_per_probe_layout(tmp_path):

@@ -2,6 +2,8 @@
 
 Audit date: 2026-12-09. Inputs: `requirements.txt`, the five reviews of 2026-12-08 (Kilosort4, Bombcell, UnitMatch, SpikeInterface, pynapple), `docs/features/web-gui.md`, PyPI metadata as of today, and the installed `FalknerEphys` env.
 
+> **Update 2026-12-09 (later the same day):** SpikeInterface and neo were dropped (see the update at the top of the SpikeInterface review), so the `si` extra is gone and their rows below no longer apply. `probeinterface==0.5.0` moved into the core requirements. It needs only numpy, packaging and requests.
+
 ## Verdict
 
 **A single set exists, but only on Python 3.12, with numpy 2.4.x (not the installed 2.5.2) and one Qt binding (PyQt6).** It resolves with `uv pip compile` on Windows and Linux. A fresh venv built from it imports every library below, and all 39 repo tests pass in it.

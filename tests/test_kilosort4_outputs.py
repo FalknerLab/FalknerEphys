@@ -76,3 +76,28 @@ def test_crashed_sort_folder_is_not_a_sorting(tmp_path):
     b0, _ = write_probe(tmp_path, "run_g0_t0.imec0")
     (tmp_path / "run_g0_t0.imec0_kilosort4").mkdir()  # no spike_times.npy
     assert ks.find_bins_no_ks([str(tmp_path)]) == [str(b0)]
+
+
+def test_run_ks4_takes_rate_channels_and_probe_from_meta(tmp_path, monkeypatch):
+    seen = []
+    fake_kilosort(monkeypatch)
+    real_run = ks.run_kilosort
+    monkeypatch.setattr(ks, "run_kilosort", lambda settings, probe, **kw: (seen.append((settings, probe)),
+                                                                         real_run(settings, **kw))[1])
+    b0, _ = write_probe(tmp_path, "run_g0_t0.imec0")
+    ks.run_ks4([str(b0)])  # no npx_probe: no dialog, the probe comes from the .meta
+    settings, probe = seen[0]
+    assert settings["fs"] == 30000.12 and settings["n_chan_bin"] == 385
+    assert probe["n_chan"] == 384 and (probe["kcoords"] == 0).all()
+
+
+def test_run_ks4_checks_every_meta_before_sorting(tmp_path, monkeypatch):
+    written = fake_kilosort(monkeypatch)
+    b0, _ = write_probe(tmp_path / "a", "run_g0_t0.imec0")
+    b1, m1 = write_probe(tmp_path / "b", "run_g0_t0.imec0")
+    m1.unlink()
+    with pytest.raises(FileNotFoundError, match="No .meta"):
+        ks.run_ks4([str(b0), str(b1)])
+    with pytest.raises(ValueError, match="nSavedChans"):
+        ks.run_ks4([str(b0)], n_chans=384)
+    assert written == []

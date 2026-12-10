@@ -9,6 +9,7 @@ import pytest
 import torch
 
 import falknerephys.kilosort4 as ks
+from sglx_fixtures import write_imec
 
 TOOL = os.path.join(os.path.dirname(__file__), '..', 'tools', 'install_ks4_torch.py')
 spec = importlib.util.spec_from_file_location('install_ks4_torch', TOOL)
@@ -114,7 +115,7 @@ def test_run_ks4_passes_device_to_kilosort(monkeypatch, tmp_path):
     monkeypatch.setattr(ks, 'run_kilosort', fake_run_kilosort)
     monkeypatch.setattr(ks, 'save_to_phy', lambda *a, **k: 'phy')
     monkeypatch.setattr(ks, 'load_probe', lambda p: {'probe': p})
-    out = ks.run_ks4(str(tmp_path / 'rec_g0_t0.imec0.ap.bin'), npx_probe='NP2')
+    out = ks.run_ks4(str(write_imec(tmp_path, stem='rec_g0_t0.imec0', n_samples=10)), npx_probe='NP2')
     assert out == ['phy']
     assert seen['device'] == torch.device('cuda:0')
 
@@ -124,7 +125,7 @@ def run_ks4_capturing_device(monkeypatch, tmp_path, **kw):
     monkeypatch.setattr(ks, 'run_kilosort', lambda settings, **k: seen.update(k) or [None] * 9)
     monkeypatch.setattr(ks, 'save_to_phy', lambda *a, **k: 'phy')
     monkeypatch.setattr(ks, 'load_probe', lambda p: {'probe': p})
-    ks.run_ks4(str(tmp_path / 'x.ap.bin'), npx_probe='NP2', **kw)
+    ks.run_ks4(str(write_imec(tmp_path, stem='x', n_samples=10)), npx_probe='NP2', **kw)
     return seen['device']
 
 

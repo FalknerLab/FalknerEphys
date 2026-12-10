@@ -35,7 +35,7 @@ Worth carrying forward: the idea of a session/data-folder controller, and file d
 | Alignment / rates | `timeseries.Clock`/`TimeSeries`/`SpikeTrains`/`align`; `spikesort.split_trials_from_daq` (not yet migrated) | Core concern: see CLAUDE.md "Multi-rate time alignment". |
 | Modeling | `modeling.run_reg_decoder`, `run_rc_glm`, `act_embed`, `bayesian_decode`, … | CPU-heavy (joblib). |
 | Registration | `register.register_probes` and helpers | Long-running; brainrender/napari visualization is desktop-native. |
-| Raw I/O | `io/npx.py` (SpikeGLX/OneBox, IMRO → probe) | Current lab system is Neuropixels. |
+| Raw I/O | `io/recording.py`, `io/spikeglx.py` (streams), `io/probe.py` (geometry), `io/sync.py` (alignment) | Current lab system is Neuropixels; layout in `recording-format.md`. `run_ks4` no longer opens a channel-map dialog (probe from `.meta`). |
 
 ## Design considerations
 

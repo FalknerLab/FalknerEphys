@@ -2,6 +2,18 @@
 
 Review date: 2026-12-08. Living copy: the Claude Doc this file was exported from. This file is a snapshot for repo context; line numbers refer to the code as it stood on that date.
 
+## Update 2026-12-09: SpikeInterface and neo dropped
+
+After the recording format spec (`docs/features/recording-format.md`) was written, the pinned SI adapter planned below (migration step 3) no longer paid for itself, so SI and neo were removed from the requirements:
+
+- **File discovery, `.meta` parsing and validation are lab-owned** (`io/recording.py`), following the spec. Neo's model conflicts with it: its own folder scan, gates and triggers as segments, no notion of a sorted-only probe, and start times from `firstSample` with no sync.
+- **Gains are lab-owned** (`io/spikeglx.py`), following SpikeGLX's own `readSGLX.py`. Reading neo 0.14.6 for this showed it maps NP1 gains by file column (wrong when only some channels are saved) and hard-codes 512/32768 instead of `imMaxInt`/`niMaxInt`.
+- **Probe geometry comes from `probeinterface` alone** (pinned `0.5.0`, core requirement, `io/probe.py`), as the table below already allowed.
+- **Sync is lab-owned** (`io/sync.py`), as planned.
+- SI stays out of `requirements.txt`. If its inspection tools (`phase_shift`, bad-channel detection, DREDge) or hybrid ground truth (step 8) are wanted, use it in a separate env, or add an optional `bridge/spikeinterface.py` that builds recordings from `io/spikeglx` streams with `read_binary`. It never feeds KS4.
+
+The rest of this review stands as written.
+
 ## Recommendation
 
 **Do not make SpikeInterface the foundation of the lab platform. Keep FalknerEphys as the foundation, and use SI at most as a pinned I/O layer behind a thin lab interface.** The lab's own value sits in four places SI does not cover: multi-stream time alignment, histology registration, cross-day tracking and decoding. In the parts SI does cover, its analysis numbers diverge from the references the lab trusts: Bombcell, IBL and Allen.

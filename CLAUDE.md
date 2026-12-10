@@ -13,7 +13,7 @@ python tools/setup_env.py   # creates (or updates) env "FalknerEphys" from envir
 conda activate FalknerEphys
 ```
 
-- Python must be 3.12 (setup.py `>=3.12,<3.13`). Dependencies come from `requirements.txt`, which setup.py reads directly (comment lines skipped). Add new dependencies there, inside the ranges in `docs/reviews/2026-12-09-dependency-audit.md`: notably numpy `<2.5` (brainglobe-atlasapi 3.1) and pandas `<3` (UnitMatch upstream). Planned integrations are extras: `pip install -e .[si]`, `[analysis]` (pynapple), `[gui]`, `[all]`.
+- Python must be 3.12 (setup.py `>=3.12,<3.13`). Dependencies come from `requirements.txt`, which setup.py reads directly (comment lines skipped). Add new dependencies there, inside the ranges in `docs/reviews/2026-12-09-dependency-audit.md`: notably numpy `<2.5` (brainglobe-atlasapi 3.1) and pandas `<3` (UnitMatch upstream). Planned integrations are extras: `pip install -e .[analysis]` (pynapple), `[gui]`, `[all]`. SpikeInterface and neo are not dependencies (dropped 2026-12-09); `probeinterface==0.5.0` is, for probe geometry only.
 - `environment.yml` sets `PYTHONUTF8=1` (Bombcell 0.89 crashes on import under cp1252 when output is piped) and `QT_API=pyqt6`.
 - One env does everything, sorting included (decided 2026-12-09; no separate `ks4-sort` env). `tools/setup_env.py` runs `conda env create`/`update` on `environment.yml`, passing pip a torch constraint (`PIP_CONSTRAINT`, `PIP_EXTRA_INDEX_URL`). The build is `torch==2.14.1+cu126` (or `+cu130` for RTX 50xx) on a machine with a usable NVIDIA GPU, else `+cpu`: one torch version lab-wide. Plain `conda env create` still works but gives whatever torch pip picks (CPU-only on Windows). `tools/install_ks4_torch.py` fixes torch in an existing env (`--dry-run`, `--verify`); both scripts share its build rules (`plan_build`).
 - Console entry point `falknerephys` maps to `falknerephys/cli.py:main`:
@@ -33,11 +33,14 @@ conda activate FalknerEphys
 The pipeline is a set of flat modules under `falknerephys/`. Each stage hands off to the next through files on disk, mostly in Phy format.
 
 1. **Raw I/O** (`io/`)
-   - `io/npx.py`: Neuropixels SpikeGLX/OneBox binaries, `.meta` parsing, and building probe maps from IMRO files.
+   - `io/recording.py`: finds and checks a recording's files per the spec (pairing, sortings, which probe a sorting came from).
+   - `io/spikeglx.py`: the SpikeGLX reader. A `Stream` per `.bin`/`.meta` (imec, OneBox, NI-DAQ) gives the calibrated rate, channel groups, per-column int16 to µV/V conversion (SpikeGLX's `readSGLX.py` rules), a memmap, `analog()` as a `TimeSeries` and digital words. numpy only.
+   - `io/probe.py`: probe geometry and the Kilosort channel map from the `.meta`, through probeinterface (its only importer).
+   - `io/sync.py`: sync edges from any stream, saved with each sorting; `align_stream`/`fit_clock` put a stream's `Clock` on the imec0 timebase.
    - `io/whitematter.py`: White Matter DAQ `.tdms` files, converted to `.h5` and `.yaml` start times.
    - Kilosort channel maps for standard probes live in `io/probe_chan_maps/`.
 2. **Spike sorting and curation** (`kilosort4.py`, `spikesort.py`)
-   - `kilosort4.py` is the Kilosort interface. `run_ks4` wraps Kilosort4 and writes `<stem>.imec<N>_kilosort4/` next to each `.ap.bin` (`ks4_out_dir`; before 2026-12-09 the `.imec<N>` was dropped, so flat two-probe folders clashed). `find_bins_no_ks` skips bins that already have a sorting, judged per probe by `is_sorted` (old names count). Only this module (and `io/npx.py`'s `save_probe`) imports `kilosort`; other modules import `kilosort4` inside functions so `load_phy` stays light. `spikesort.run_ks4` still works as a deprecated alias.
+   - `kilosort4.py` is the Kilosort interface. `run_ks4` wraps Kilosort4 and writes `<stem>.imec<N>_kilosort4/` next to each `.ap.bin` (`ks4_out_dir`; before 2026-12-09 the `.imec<N>` was dropped, so flat two-probe folders clashed). `find_bins_no_ks` skips bins that already have a sorting, judged per probe by `is_sorted` (old names count). Only this module imports `kilosort`; other modules import `kilosort4` inside functions so `load_phy` stays light. `spikesort.run_ks4` still works as a deprecated alias.
    - `run_ks4` picks its device with `select_device`: the CUDA GPU with the most free memory. With no usable GPU it sorts on the CPU, so CPU-only lab machines work as they are, but it warns with the cause (e.g. NVIDIA GPU but CPU-only torch) and the fix. `require_gpu=True` (CLI `-gpu`) raises instead. Never let it fall back to the CPU silently, as Kilosort does on its own.
    - After each sort `run_ks4` saves the probe's sync pulse times into the Phy folder (`sync_rising_samples.npy`, via `io/sync.py`), so spikes can be aligned to DAQ signals after the raw `.ap.bin` is deleted.
    - `spikesort.run_bombcell` writes a `bombcell/` subfolder inside the Phy dir.
@@ -107,8 +110,9 @@ The White Matter demo (`demos/wm/`, `io/whitematter.py`) is useful as a referenc
 
 ### Platform direction (SpikeInterface evaluation)
 
-`docs/reviews/2026-12-08-spikeinterface-evaluation.md` records the decision on whether to build on SpikeInterface (SI). Read it before adding SI, neo or probeinterface imports, or before touching `spikesort.py`, `io/npx.py` or quality metrics. In short:
-- FalknerEphys stays the foundation, with `timeseries.py` as its core. SI is used at most as a pinned I/O adapter (one module, `falknerephys/io/spikeglx.py`), never imported elsewhere.
+`docs/reviews/2026-12-08-spikeinterface-evaluation.md` records the decision on whether to build on SpikeInterface (SI), with an update (2026-12-09) at the top. Read it before adding SI, neo or probeinterface imports, or before touching `spikesort.py`, `io/spikeglx.py` or quality metrics. In short:
+- FalknerEphys stays the foundation, with `timeseries.py` as its core. **SI and neo are not used** (2026-12-09): SpikeGLX reading, gains, discovery and sync are lab-owned (`io/`), and probe geometry comes from pinned probeinterface in `io/probe.py` only. Don't add SI or neo to `requirements.txt`; if SI tools are ever wanted, use a separate env or an optional `bridge/spikeinterface.py` built on `io/spikeglx` streams.
+- Gains follow SpikeGLX's `readSGLX.py`, never a guessed default: an unknown probe type is an error. Check any reader change against short real recordings of each probe type.
 - KS4's own preprocessing (filtering, CAR, whitening, drift correction) is the source of truth. SI preprocessing is for inspection only, never KS4 input.
 - Keep the real `bombcell` package for unit labels and UnitMatch for cross-day tracking. Don't substitute SI's `bombcell_label_units`, `export_to_phy`, UnitRefine or its KS4 wrapper.
 - The doc lists known bugs with line numbers (as of 2026-12-08) and an ordered migration plan.
@@ -132,7 +136,7 @@ In short:
 - **Kilosort4.**
   - Pin by commit, `0e07514`, in a separate locked env with CUDA torch. Never use 4.1.5–4.1.7: their swarmsplitter bug skips the refractory veto on cluster splits.
   - The `FalknerEphys` env currently has `torch 2.13.0+cpu`.
-  - Read `fs`/`n_chan_bin` from `.meta`, and read results from the Phy folder, not from `run_kilosort`'s return value.
+  - Read `fs`/`n_chan_bin` from `.meta` (done: `run_ks4` takes them, and the probe, from each file's `.meta`, checked before any sorting), and read results from the Phy folder, not from `run_kilosort`'s return value.
 - **Bombcell.**
   - Pin `0.89` by hash; post-0.89 defaults change labels.
   - Freeze every parameter and pass a deep copy, because `run_bombcell` mutates it.
