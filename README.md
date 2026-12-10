@@ -1,32 +1,19 @@
 # FalknerEphys
 Analysis code for chronic silicon probe recordings performed in Falkner Lab
 
-# Installing as Developer
-1. Open your IDE of choice and Git clone via version control or with terminal (below)
+# Quick install
+From a terminal where conda works (e.g. the Miniconda prompt):
 
-`git clone https://github.com/FalknerLab/FalknerEphys.git`
+```
+git clone https://github.com/FalknerLab/FalknerEphys.git
+cd FalknerEphys
+python tools/setup_env.py
+conda activate FalknerEphys
+```
 
-2. In a terminal where conda works (e.g. the Anaconda/Miniconda prompt), from the repo folder, build the environment
+`setup_env.py` creates the `FalknerEphys` env (or updates it) with the right torch for the machine: CUDA if there's an NVIDIA GPU, otherwise CPU. Re-run it after pulling changes to `environment.yml` or `requirements.txt`.
 
-`python tools/setup_env.py`
-
-This creates the FalknerEphys env from environment.yml (or updates it if it exists). On a machine with an NVIDIA GPU it installs the CUDA build of torch that fits the GPU and driver, so Kilosort sorts on the GPU; otherwise the CPU build. Use `--dry-run` to see the plan first.
-
-3. In IDE, set project interpreter to FalknerEphys
-
-# Installing as a Package
-1. In Anaconda/Miniconda terminal activate and/or create an evironment where you want to install the package
-
-`conda env create --name MyEphysAnalysis pip -y`<br>
-`conda activate MyEphysAnalysis`
-
-2. Install FalknerEphys package via pip
-
-`pip install git+https://github.com/FalknerLab/FalknerEphys.git`<br>
-
-5. Try importing in an IDE
-
-`import falknerephys as fe`
+**Into another env (Python 3.12):** `pip install git+https://github.com/FalknerLab/FalknerEphys.git`, then `python tools/install_ks4_torch.py` from a clone of this repo to get GPU torch.
 
 # Running command line functions
 
@@ -38,7 +25,7 @@ This will run BC curration on the given folder and save output there
 
 ### _Kilosort_
 
-Kilosort uses an NVIDIA GPU when there is one and the CPU (much slower, with a warning) otherwise. An env built with `tools/setup_env.py` already has the right torch. For any other env, run `python tools/install_ks4_torch.py` inside it; `--verify` checks the current install. Add `-gpu` to fail instead of sorting on the CPU.
+Uses an NVIDIA GPU if there is one, else the CPU (much slower, with a warning). Add `-gpu` to fail instead of falling back to the CPU.
 
 Run kilosort4 on a given .bin and channel map using default settings
 
