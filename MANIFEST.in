@@ -1,6 +1,7 @@
 recursive-include falknerephys/demos/wm *
 recursive-include falknerephys/resources *
 recursive-include falknerephys/io/probe_chan_maps *
+recursive-include falknerephys/gui/static *
 include README.md
 recursive-include falknerephys/vendor *
 global-exclude *.py[cod] __pycache__

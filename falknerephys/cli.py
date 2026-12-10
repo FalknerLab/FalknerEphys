@@ -1,9 +1,6 @@
 import os
 import argparse
 
-from falknerephys.bombcell import run_bombcell
-from falknerephys.unitmatch import run_unitmatch, prep_raw_unitmatch
-
 
 def main():
     """
@@ -35,9 +32,17 @@ def main():
         parser.add_argument(f, nargs=n_args, default=d, metavar=mv, help=msg)
     parser.add_argument('-gpu', action='store_true',
                         help='With -kilosort: fail if there is no usable GPU, instead of sorting on the CPU')
+    parser.add_argument('-gui', nargs='?', const='', default=None, metavar='recording_folder',
+                        help='Open the browser GUI, optionally with a recording folder loaded')
+    parser.add_argument('-port', type=int, default=8765, help='With -gui: port to serve on (default 8765)')
 
     args = vars(parser.parse_args())
     require_gpu = args.pop('gpu')
+    gui_path, port = args.pop('gui'), args.pop('port')
+    if gui_path is not None:
+        from falknerephys.gui import serve
+        serve(gui_path or None, port=port)
+        return
     num_args = 0
     for k, d in zip(args.keys(), defaults):
         if args[k] != d:
@@ -66,9 +71,11 @@ def main():
             print('Wrong number of arguments for -kilosort. Requires 0 or 2')
 
     if args['bombcell'] is not None:
+        from falknerephys.bombcell import run_bombcell
         run_bombcell(args['bombcell'][0], args['bombcell'][1], args['bombcell'][2])
 
     if args['unitmatch'] is not None:
+        from falknerephys.unitmatch import run_unitmatch, prep_raw_unitmatch
         prep_raw_unitmatch(args['unitmatch'])
         if len(args['unitmatch']) == 2:
             run_unitmatch(args['unitmatch'][0], args['unitmatch'][1])

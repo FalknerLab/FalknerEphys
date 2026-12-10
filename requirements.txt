@@ -38,7 +38,9 @@ brainrender==2.2.4
 brainglobe-atlasapi>=3.1,<3.2
 opencv-python-headless
 
-# Legacy GUI and dialogs: gui.py (PyQt5) and run_ks4 (tkfilebrowser).
-# Remove both when the web GUI replaces them; napari already brings PyQt6.
-PyQt5
+# Web GUI (falknerephys/gui): FastAPI server, run by uvicorn. One env does everything.
+fastapi>=0.115
+uvicorn>=0.30
+
+# Folder dialog on run_ks4's interactive path (no arguments). Remove when that path goes.
 tkfilebrowser

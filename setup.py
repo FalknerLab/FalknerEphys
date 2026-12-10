@@ -6,7 +6,6 @@ with open("requirements.txt") as f:
 # Planned integrations, pinned per docs/reviews/2026-12-09-dependency-audit.md.
 extras = {
     "analysis": ["pynapple==0.11.4"],
-    "gui": ["fastapi>=0.115", "uvicorn"],
 }
 extras["all"] = sorted({r for group in extras.values() for r in group})
 

@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FalknerEphys</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="top">
+  <h1>FalknerEphys</h1>
+  <form class="path" id="pathform">
+    <input id="path" aria-label="Recording folder" placeholder="Recording folder on this machine, e.g. D:\data\mouse1\session1" spellcheck="false">
+    <button class="go" type="submit">Load</button>
+  </form>
+</div>
+<nav class="tabs" role="tablist">
+  <button role="tab" id="tab-recording" aria-selected="true">Recording</button>
+  <button role="tab" id="tab-sorting" aria-selected="false">Spike sorting</button>
+  <button role="tab" disabled title="Not built yet">Curation</button>
+  <button role="tab" disabled title="Not built yet">Unit matching</button>
+  <button role="tab" disabled title="Not built yet">Analysis</button>
+</nav>
+<p class="msg" id="msg" hidden></p>
+
+<section class="pane" id="pane-recording">
+  <p class="empty" id="rec-empty">Type a recording folder above and press Load.</p>
+  <div class="rec" id="rec" hidden>
+    <div class="card">
+      <header><h2>Streams</h2><span class="note" id="dur"></span></header>
+      <table id="streams"><thead><tr><th>Stream</th><th>Hz</th><th>Ch</th><th>Size</th></tr></thead><tbody></tbody></table>
+      <p class="note" id="sortnote"></p>
+    </div>
+    <div class="card">
+      <header><h2>Raw data</h2><span class="note" id="scopenote"></span></header>
+      <div class="scope">
+        <div class="fig" id="probe" role="img" aria-label="Probe map; click to choose channels"></div>
+        <div class="fig" id="trace"><canvas></canvas><span class="busy" id="tracebusy" hidden>Reading…</span></div>
+      </div>
+      <div class="ctl">
+        <label id="probesel-l" hidden>Probe <select id="probesel"></select></label>
+        <label>Window <select id="win"><option value="0.05">50 ms</option><option value="0.1" selected>100 ms</option><option value="0.25">250 ms</option><option value="1">1 s</option></select></label>
+        <span class="step"><button id="prev" aria-label="Previous window">&lsaquo;</button><label>Start <input id="tstart" type="number" min="0" step="0.05" value="0"> s</label><button id="next" aria-label="Next window">&rsaquo;</button></span>
+        <label>Scale <input type="range" id="gain" min="20" max="500" value="200"><span id="gainv"></span></label>
+      </div>
+      <div class="daqhead"><label>DAQ <select id="daqsel"></select></label><span class="note">whole session · click to jump there</span></div>
+      <div class="fig" id="daq"></div>
+    </div>
+  </div>
+</section>
+
+<section class="pane" id="pane-sorting" hidden>
+  <p class="empty" id="sort-empty">Load a recording first.</p>
+  <div id="sortdev" class="warn" hidden></div>
+  <div id="sortcards"></div>
+</section>
+<script src="/static/app.js"></script>
+</body>
+</html>

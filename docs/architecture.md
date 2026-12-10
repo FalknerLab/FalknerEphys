@@ -23,7 +23,7 @@ Legend: `[lab]` lab-owned code, `[ext]` external tool, `[pi]` probeinterface (pi
 ```
 falknerephys/
   __init__.py            (empty)
-  cli.py           86    console entry point `falknerephys` -> main()
+  cli.py           98    console entry point `falknerephys` -> main(); `-gui` starts the web GUI
   timeseries.py   533    [lab] Clock, TimeSeries, SpikeTrains, align, make_grid, overlap, to_ms   (numpy only)
   kilosort4.py    252    [lab glue] Kilosort4 interface: run_ks4 (fs, n_chan_bin and probe from .meta),
                          select_device (GPU auto-pick,
@@ -35,7 +35,13 @@ falknerephys/
                          functional connectivity, mutual information, simulators
   register.py     432    [lab] tiff stack, brainreg, shank tracing, channel -> Allen CCF, brainrender views
   plotting.py     326    [lab] matplotlib helpers, fempl_style
-  gui.py          495    PyQt5 skeleton, to be replaced by a web GUI (see features/web-gui.md)
+  rawview.py     101    [lab] raw-data views for inspection: filter_window (high-pass + CAR of a probe window),
+                         minmax_columns (reduce to screen width), envelope (whole-file DAQ min/max)
+  gui/                   [lab] web GUI (see features/web-gui.md)
+    server.py     229    FastAPI JSON API over the library + static page; serve()
+    jobs.py       102    JobManager: pipeline steps as subprocesses, log kept per job, cancel
+    tasks.py       38    job process entry point; whitelist of library calls (kilosort)
+    static/              index.html, app.js, style.css (presentation only, no analysis)
   io/
     recording.py  155    [lab] find/check recording files per features/recording-format.md:
                          read_meta, check_bin, find_sorting(s), probe_files_for_sorting (stdlib only)
@@ -66,6 +72,7 @@ tests/
   test_recording_io.py   io/recording.py discovery rules; prep_raw_unitmatch on a sorted-only session
   test_sync_io.py        io/sync.py edges, sources, clock fit, OneBox->probe alignment; run_ks4 saving edges
   test_spikeglx_io.py    io/spikeglx.py groups and gains (NP1, NP1 partial save, NP2, OneBox, NI); io/probe.py
+  test_gui.py            rawview.py, the GUI's JSON API (FastAPI TestClient) and job runner
   sglx_fixtures.py       (helper) small realistic SpikeGLX .bin/.meta writers
 tools/
   vendor_unitmatch.py    rebuilds vendor/unitmatch/ from upstream + patches
@@ -83,11 +90,13 @@ docs/
 Arrows point from importer to imported. Only `falknerephys` modules are shown.
 
 ```
-                 cli.py ----(lazy, inside main)----> register.py, kilosort4.py
-                   |
-                   +--> bombcell.py (bombcell pkg lazily)
-                   +--> unitmatch.py --> vendor/unitmatch/ [vnd] (top level)
-                                     --> io/recording.py
+                 cli.py ----(lazy, inside main)----> register.py, kilosort4.py, bombcell.py, gui/
+                   +--(lazy)--> unitmatch.py --> vendor/unitmatch/ [vnd] (top level)
+                                             --> io/recording.py
+
+ gui/server.py --> rawview.py --> timeseries.py
+               --> io/spikeglx.py, io/recording.py; io/probe.py and kilosort4.py lazily (per endpoint)
+ gui/tasks.py --(lazy, in the job process)--> kilosort4.py
 
  io/whitematter.py ---> io/spikes.py ---------------------------> timeseries.py  <-- modeling.py
    (load_phy)                                                          ^
@@ -98,7 +107,7 @@ Arrows point from importer to imported. Only `falknerephys` modules are shown.
  kilosort4.py --(top-level)---------------------------> io/sync.py, io/recording.py, io/spikeglx.py, io/probe.py
  io/sync.py, io/probe.py --> io/spikeglx.py --> io/recording.py, timeseries.py
 
- register.py, gui.py, trials.py, io/recording.py: import nothing from the package
+ register.py, trials.py, io/recording.py: import nothing from the package
  timeseries.py:       imports nothing from the package (numpy only)  <- must stay this way
 ```
 
@@ -119,9 +128,10 @@ Structural problems visible in this graph (tracked below):
 | `io/spikeglx.py`, `io/sync.py` | numpy; probeinterface's probe table only for old NP2 metadata (inside a function) |
 | `io/probe.py` | probeinterface (inside functions) |
 | `io/whitematter.py` | nptdms, h5py, PyYAML |
-| `gui.py` | PyQt5, nptdms, PyYAML, matplotlib |
+| `rawview.py` | numpy, scipy.signal |
+| `gui/` | fastapi, uvicorn, pydantic (server); torch and kilosort only when the Spike sorting tab asks for device/sorting status |
 
-`requirements.txt` carries the version ranges from [`reviews/2026-12-09-dependency-audit.md`](reviews/2026-12-09-dependency-audit.md) (Python 3.12, numpy `>=2.3,<2.5`, pandas `<3`, kilosort at `0e07514`, bombcell 0.89). Planned pynapple and web-GUI dependencies are `setup.py` extras (`analysis`, `gui`). SpikeInterface and neo are not dependencies (dropped 2026-12-09); `probeinterface==0.5.0` is a core requirement. The heavy stacks are still core requirements until the imports are decoupled (step 2).
+`requirements.txt` carries the version ranges from [`reviews/2026-12-09-dependency-audit.md`](reviews/2026-12-09-dependency-audit.md) (Python 3.12, numpy `>=2.3,<2.5`, pandas `<3`, kilosort at `0e07514`, bombcell 0.89). The planned pynapple dependency is the `setup.py` extra `analysis`; the web GUI's (fastapi, uvicorn) are core, since one env does everything. PyQt5 was dropped with `gui.py` (napari brings PyQt6). SpikeInterface and neo are not dependencies (dropped 2026-12-09); `probeinterface==0.5.0` is a core requirement. The heavy stacks are still core requirements until the imports are decoupled (step 2).
 
 ### 1.4 Data flow on disk (current)
 
@@ -221,7 +231,6 @@ Planned new or changed modules (not yet created):
 | metrics module (name TBD) | Hill ISI contamination, Llobet contamination, presence ratio, SNR, amplitude cutoff, firing range, matched to Bombcell. |
 | `bridge/pynapple.py` | Pinned pynapple bridge (optional `analysis` extra): `to_tsgroup`, `to_tsd`, `from_pynapple`, plus one wrapper per adopted analysis with explicit `range`/`fs`/`rates`/epochs. |
 | `Epochs` in `timeseries.py` | Sorted half-open intervals: union, intersect, difference, drop short epochs. Or use `nap.IntervalSet` through the bridge (decision pending). |
-| `gui/` (proposed) | Web GUI backend + static frontend; see `features/web-gui.md`. Replaces `gui.py`. |
 
 ---
 
@@ -303,3 +312,4 @@ The review also lists unverified findings (in `spikesort`, `io/npx`, `io/whitema
 - 2026-12-09: `run_ks4` output renamed `<stem>.imec<N>_kilosort4/` (`kilosort4.ks4_out_dir`), keeping the probe index so two probes in one folder no longer overwrite each other's sorting. `find_bins_no_ks` now uses `kilosort4.is_sorted`, which maps each Phy folder back to its probe through `io/recording` (old names still count; crashed sorts don't). `io/recording` reads `params.py` `dat_path` as text, so backslash paths work. `kilosort4` now also imports `io/recording`. Added `tests/test_kilosort4_outputs.py`.
 - 2026-12-09: Dropped SpikeInterface and neo (the `si` extra is gone); `probeinterface==0.5.0` is now core. Added `io/spikeglx.py` (own SpikeGLX reader: streams, channel groups, gains per SpikeGLX's readSGLX rules, not neo's) and `io/probe.py` (geometry and KS4 channel map via probeinterface). `io/sync.py` now handles every stream type and fits clocks (`fit_clock`, `align_stream`). `run_ks4` reads `fs`, `n_chan_bin` and the probe from each `.meta`, checked for every file before sorting; the channel-map dialog is gone. Removed `io/npx.py` (OneBox 2x gain and NP1 IMRO bugs). Steps 3 and 4 in progress; tests `test_spikeglx_io.py`, `sglx_fixtures.py`.
 - 2026-12-09: Split up and removed `spikesort.py`. `bombcell.py`: `run_bombcell`, `compare_bombcell_manual`, `good_units` (the Bombcell lookup `load_phy` did inline). `unitmatch.py` gains `prep_raw_unitmatch`, `load_unitmatch`, `run_unitmatch`, `run_deepunitmatch`. `io/spikes.py`: `load_phy` (numpy + timeseries only; Bombcell imported only for `use_bombcell=True`), so loading spikes no longer imports vendored UnitMatch, joblib or matplotlib (tested). `trials.py`: `split_trials_from_daq`, unchanged. The deprecated `spikesort.run_ks4` aliases are gone; import from `kilosort4`.
+- 2026-12-09: Replaced the PyQt5 `gui.py` with a browser GUI, `gui/` (FastAPI server, JSON API, static HTML+JS, subprocess job runner) started by `falknerephys -gui [folder]`. Tabs: Recording (streams, filtered traces by probe map, DAQ envelope) and Spike sorting (Kilosort4 as a background job with live log and cancel). New `rawview.py` for the views it serves. fastapi/uvicorn now core requirements (the `gui` extra is gone); PyQt5 removed. `cli` imports bombcell/unitmatch lazily now. Added `tests/test_gui.py`.

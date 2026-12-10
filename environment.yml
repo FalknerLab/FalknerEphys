@@ -13,5 +13,5 @@ dependencies:
 variables:
   # bombcell 0.89 prints an emoji on import, which fails under cp1252 when output is piped.
   PYTHONUTF8: "1"
-  # napari brings PyQt6; legacy gui.py still needs PyQt5. Make qtpy pick PyQt6.
+  # napari brings PyQt6; make qtpy pick it.
   QT_API: pyqt6
