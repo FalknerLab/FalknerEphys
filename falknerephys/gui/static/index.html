@@ -19,6 +19,7 @@
   <button role="tab" id="tab-sorting" aria-selected="false">Spike sorting</button>
   <button role="tab" id="tab-curation" aria-selected="false">Curation</button>
   <button role="tab" disabled title="Not built yet">Unit matching</button>
+  <button role="tab" id="tab-register" aria-selected="false">Register</button>
   <button role="tab" id="tab-analysis" aria-selected="false">Analysis</button>
 </nav>
 <p class="msg" id="msg" hidden></p>
@@ -100,6 +101,50 @@
         </div>
         <div id="bcpanel"></div>
       </div>
+    </div>
+  </div>
+</section>
+<section class="pane" id="pane-register" hidden>
+  <p class="empty" id="reg-empty">Load a recording first.</p>
+  <div id="reg" hidden>
+    <div class="card regrun">
+      <header><h2>Register histology to the atlas (brainreg)</h2><span class="note" id="reg-note"></span></header>
+      <dl class="kv">
+        <dt><label for="regstack">Stack</label></dt><dd><select id="regstack"></select> <span class="note" id="regshape"></span></dd>
+        <dt>Voxel size</dt><dd class="vox"><label>z <input id="vz" type="number" step="0.01" min="0"></label><label>y <input id="vy" type="number" step="0.01" min="0"></label><label>x <input id="vx" type="number" step="0.01" min="0"></label> µm</dd>
+        <dt><label for="regorient">Orientation</label></dt><dd><input id="regorient" value="sal" spellcheck="false"> <span class="note">brainglobe letters: where axes 0, 1, 2 of the stack start</span></dd>
+        <dt><label for="regatlas">Atlas</label></dt><dd><input id="regatlas" spellcheck="false"></dd>
+        <dt><label for="regds">Downsample</label></dt><dd><select id="regds"><option value="1">none (full resolution)</option><option value="0.5">0.5 in y and x</option><option value="0.25">0.25 in y and x</option></select> <span class="note" id="regdsnote"></span></dd>
+        <dt>Output</dt><dd><code id="regout"></code></dd>
+      </dl>
+      <div class="row"><button class="go" id="regrun">Run brainreg</button><button id="regcancel" hidden>Cancel</button><span class="status" id="regstat"></span></div>
+      <pre id="reglog" hidden></pre>
+    </div>
+    <div class="card regview" id="regview" hidden>
+      <header><h2>Check the registration</h2><label class="note">Result <select id="regres"></select></label></header>
+      <div class="ctl regctl">
+        <label>Show <select id="regspace"><option value="atlas">sample warped into the atlas</option><option value="sample">atlas warped onto the sample</option></select></label>
+        <label><input type="checkbox" id="regbound" checked> region outlines</label>
+        <label>Brightness <input type="range" id="regcon" min="25" max="400" value="100"></label>
+        <span class="status" id="slicestat"></span>
+      </div>
+      <div class="slices" id="slices">
+        <figure><figcaption id="slcap0"></figcaption><div class="fig slice" id="sl0"><canvas></canvas></div><input type="range" id="slr0" min="0" value="0" aria-label="Plane"></figure>
+        <figure><figcaption id="slcap1"></figcaption><div class="fig slice" id="sl1"><canvas></canvas></div><input type="range" id="slr1" min="0" value="0" aria-label="Plane"></figure>
+        <figure><figcaption id="slcap2"></figcaption><div class="fig slice" id="sl2"><canvas></canvas></div><input type="range" id="slr2" min="0" value="0" aria-label="Plane"></figure>
+      </div>
+      <p class="note">Gray: the histology. Red: atlas region outlines. In atlas space the outlines come from the atlas itself; in sample space they are brainreg's <code>boundaries.tiff</code>.</p>
+    </div>
+    <div class="card regview" id="reg3d" hidden>
+      <header><h2>3D view</h2><span class="note">signal above the threshold, in the atlas</span></header>
+      <div class="ctl regctl">
+        <label>Min signal <input id="regsig" type="number" value="350" step="10"></label>
+        <button id="regscene">Build 3D view</button>
+        <button id="regbr" title="A brainrender window on this machine">Open in brainrender</button>
+        <button id="regnap" title="napari on this machine, with brainreg's layers">Open in napari</button>
+        <span class="status" id="scenestat"></span>
+      </div>
+      <iframe id="sceneframe" title="3D view of the registration" hidden></iframe>
     </div>
   </div>
 </section>

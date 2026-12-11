@@ -32,6 +32,7 @@ A recording is **one folder** (the *recording root*). For each probe it holds, a
     <run>_g0_t0.imec0.ap.bin           # raw; may be absent if sorted
     <run>_g0_t0.imec0.lf.bin (.meta)   # optional: LF band (NP1.0)
     <run>_g0_t0.imec0_kilosort4/       # optional Phy folder; required if no .ap.bin
+  <name>.tiff                          # optional: histology stack(s) for registration (section 6b)
   <run>_g0_imec1/ ...                  # optional: more probes
   recording.yaml                       # optional manifest (section 4)
   behavior/                            # optional (section 5)
@@ -113,6 +114,14 @@ Implemented in `falknerephys/io/recording.py` (`find_sorting`, `probe_files_for_
 - More than one sorting per probe is allowed (e.g. reruns); then the path must be given explicitly.
 - Downstream products (`bombcell/`, `RawWaveforms/`, UnitMatch outputs) live inside their Phy folder, and are never required to import the recording.
 
+## 6b. Histology (optional)
+
+Implemented in `falknerephys/io/recording.py` (`find_histology`) and `register.py`.
+
+- A histology stack is any `.tif`/`.tiff` in the recording folder or one level below it (e.g. `histology/`), never inside a Phy folder or a registration's output folder. Its name doesn't matter.
+- One 3D (z, y, x) stack per channel, as `register.make_tiff_stack` writes. Its voxel sizes and orientation are not in the file: they are given when registering (lab light-sheet default: 10 x 5.91 x 5.91 µm, `sal`).
+- Registration writes `brainreg/` next to the stack (`brainreg_ds50/`, `brainreg_ds25/` when downsampled in-plane first): brainreg's own files plus `falknerephys_register.json` (what was run). Like a sorting, it is a product of a step, never required to import the recording.
+
 ## 7. What import returns (sketch)
 
 ```python
@@ -136,3 +145,4 @@ None at the moment.
 - 2026-12-09: Sync edges for sorted-only alignment implemented: `io/sync.py` (`save_sync_edges`, `load_sync_edges`), called by `run_ks4` after each sort. File `sync_rising_samples.npy` in the Phy folder: rising edges only (one per pulse is enough for `Clock.from_sync`), raw sample indices (no conversion, so nothing depends on a rate). A failure to save it warns but doesn't stop a batch of sorts.
 - 2026-12-09: Sorting folders named `<stem>.imec<N>_kilosort4/` (option 1 of four considered: full name with a dot; underscore variant; requiring folder-per-probe; one `kilosort4/` folder with per-probe subfolders). Keeps the name unique per probe in any layout and matches the `.bin`'s own name; old `<stem>_kilosort4/` sortings are still found. `find_bins_no_ks` now checks per probe. A flat two-probe folder sorted under the old name holds only the probe sorted last (named in its `params.py`); the other probe is re-sorted.
 - 2026-12-09: SpikeInterface and neo dropped. Reading (`io/spikeglx.py`), geometry (`io/probe.py`, probeinterface) and clock fitting (`io/sync.py`) implemented against this spec; `run_ks4` takes `fs`, `n_chan_bin` and the probe from each `.meta`.
+- 2026-12-11: Histology stacks (section 6b) added as an optional item, found by `io.recording.find_histology`; registration output lives next to the stack.

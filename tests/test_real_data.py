@@ -142,3 +142,23 @@ def test_curation_metrics_and_views_on_the_sorting(streams):
     mean = w.mean(axis=0)
     assert len(used) > 0 and abs(int(np.argmin(mean.min(axis=0))) - 41) <= 3
     assert {p.name: p.stat().st_mtime for p in ks.iterdir()} == before
+
+
+def test_histology_registration_of_the_example():
+    """The example's light-sheet stack, registered with brainreg (from the Register tab or
+    register.run_registration); read-only. Skips if no registration has finished."""
+    from falknerephys import register
+    from falknerephys.io.recording import find_histology
+    stacks = find_histology(ROOT)
+    assert [s.name for s in stacks] == ["DAE012_chan0.tiff"]
+    assert register.stack_info(stacks[0])["shape"] == [643, 2560, 2160]
+    done = [register.registration_info(register.registration_dir(stacks[0], f)) for f in register.DOWNSAMPLE_FACTORS]
+    done = [r for r in done if r["done"]]
+    if not done:
+        pytest.skip("example stack not registered")
+    r = done[0]
+    assert r["atlas"] == "allen_mouse_25um" and r["planes"] == ["coronal", "horizontal", "sagittal"]
+    assert r["shapes"]["atlas"] == [528, 320, 456]  # the 25 µm Allen atlas's shape
+    for space in ("atlas", "sample"):
+        s = register.registration_slice(r["out_dir"], space, axis=0)
+        assert s["image"].any() and s["boundaries"].mean() > 0.01  # tissue, and region outlines across it

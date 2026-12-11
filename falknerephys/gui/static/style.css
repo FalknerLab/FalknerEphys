@@ -122,3 +122,19 @@ svg text.tiny{font-size:10px}
 .scatter{aspect-ratio:1;min-height:240px}
 .rampkey{display:inline-block;width:80px;height:9px;border-radius:2px;vertical-align:middle}
 @media(max-width:800px){.anlayout{grid-template-columns:minmax(0,1fr)}.families{flex-direction:row;flex-wrap:wrap}.families .sub{flex-direction:row;border-left:0;padding-left:0}}
+/* register */
+.regrun{max-width:900px;margin-bottom:14px}
+.regrun .kv select{max-width:60ch}
+.vox{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center}
+.vox label{display:flex;gap:4px;align-items:center;color:var(--mute)}
+.vox input{width:6em!important}
+#regorient{width:5em}#regatlas{width:16em}
+.regview{margin-bottom:14px}
+.regctl{margin:0 0 12px}
+.regctl input[type=number]{width:6em;font:14px inherit;font-family:inherit;padding:6px 8px;border:1px solid var(--rule);border-radius:5px;background:var(--panel);color:var(--ink)}
+.slices{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+.slices input[type=range]{width:100%}
+.slice{height:min(46vh,420px);background:#000;border-radius:4px}
+.slice canvas{image-rendering:pixelated}
+#regview.loading .slice{opacity:.7}
+#sceneframe{width:100%;height:min(75vh,720px);border:1px solid var(--rule);border-radius:6px;background:#fff}

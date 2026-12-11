@@ -341,6 +341,59 @@ def analysis_embed(sorting, units="good", method="pca", n_components=3, bin_ms=1
     return out
 
 
+def register_info(path, jobs=None):
+    """What the Register tab shows: the recording's histology stacks and, for each, the brainreg
+    output folder at every downsampling factor (finished or not), plus running jobs."""
+    from falknerephys import register
+    from falknerephys.io.recording import find_histology
+    out = {"stacks": [], "factors": list(register.DOWNSAMPLE_FACTORS), "vox_dims": list(register.DEFAULT_VOX_DIMS),
+           "atlas": register.DEFAULT_ATLAS, "running_job": None}
+    for t in find_histology(_folder(path)):
+        s = register.stack_info(t)
+        s["registrations"] = []
+        for f in register.DOWNSAMPLE_FACTORS:
+            info = register.registration_info(register.registration_dir(t, f))
+            info["downsample"] = f
+            info["running_job"] = next((j.id for j in (jobs.running("brainreg", tiff_path=str(t), downsample=f) if jobs else [])), None)
+            s["registrations"].append(info)
+        out["stacks"].append(s)
+    if jobs:  # any registration job (brainreg, scene export) still running, for the log panel
+        out["running_job"] = next((j.id for j in jobs.running() if j.task in ("brainreg", "scene_html")), None)
+    return out
+
+
+def _registration(out_dir):
+    from falknerephys.register import registration_info
+    info = registration_info(Path(out_dir).expanduser())
+    if not info["done"]:
+        raise FileNotFoundError(f"No finished registration in {out_dir}")
+    return info
+
+
+@lru_cache(maxsize=8)
+def _range_cached(out_dir, space, mtime):
+    from falknerephys.register import intensity_range
+    return intensity_range(out_dir, space)
+
+
+def register_slice(out_dir, space="atlas", axis=0, index=None, lo=None, hi=None):
+    """One plane of a registration as 8-bit gray (scaled between the volume's display limits, or
+    ``lo``/``hi``) and an outline mask, both base64 row-major, for the browser to draw."""
+    import base64
+    from falknerephys.register import SPACE_FILES, registration_slice
+    _registration(out_dir)
+    p = Path(out_dir).expanduser()
+    d = registration_slice(p, space, axis, index)
+    vlo, vhi = _range_cached(str(p), space, os.path.getmtime(p / SPACE_FILES[space]))
+    lo = vlo if lo is None else float(lo)
+    hi = vhi if hi is None else float(hi)
+    img = np.clip((d["image"].astype(np.float32) - lo) / ((hi - lo) or 1) * 255, 0, 255).astype(np.uint8)
+    b64 = lambda a: base64.b64encode(np.ascontiguousarray(a).tobytes()).decode("ascii")
+    return {"space": space, "axis": d["axis"], "index": d["index"], "n": d["n"], "rows": int(img.shape[0]),
+            "cols": int(img.shape[1]), "lo": lo, "hi": hi, "range": [vlo, vhi],
+            "image": b64(img), "boundaries": b64(d["boundaries"].astype(np.uint8))}
+
+
 class LabelRequest(BaseModel):
     sorting: str
     labels: dict
@@ -416,6 +469,24 @@ def create_app(default_path=None, jobs=None):
                            zscore: bool = True):
         return analysis_embed(sorting, units, method, n_components, bin_ms, smooth_ms, kernel, zscore)
 
+    @app.get("/api/register")
+    def register(path: str):
+        return register_info(path, jobs)
+
+    @app.get("/api/register/slice")
+    def get_register_slice(out_dir: str, space: str = "atlas", axis: int = 0, index: int = None,
+                           lo: float = None, hi: float = None):
+        return register_slice(out_dir, space, axis, index, lo, hi)
+
+    @app.get("/api/register/scene")
+    def register_scene(out_dir: str):
+        from falknerephys.register import SCENE_FILE
+        _registration(out_dir)
+        page = Path(out_dir).expanduser() / SCENE_FILE
+        if not page.is_file():
+            raise FileNotFoundError(f"No 3D scene exported in {out_dir} yet")
+        return FileResponse(page, media_type="text/html")
+
     @app.post("/api/jobs")
     def start_job(req: JobRequest):
         if req.task not in TASKS or req.task.startswith("_"):
@@ -429,6 +500,15 @@ def create_app(default_path=None, jobs=None):
             busy = jobs.running("bombcell", phy_path=req.kwargs["phy_path"])
             if busy:
                 raise HTTPException(409, f"Bombcell is already running on this sorting (job {busy[0].id})")
+        if req.task == "brainreg":
+            req.kwargs["downsample"] = float(req.kwargs.get("downsample", 1.0))
+            busy = jobs.running("brainreg", tiff_path=req.kwargs.get("tiff_path"), downsample=req.kwargs["downsample"])
+            if busy:
+                raise HTTPException(409, f"Already registering this stack at this resolution (job {busy[0].id})")
+        if req.task == "scene_html":
+            busy = jobs.running("scene_html", out_dir=req.kwargs.get("out_dir"))
+            if busy:
+                raise HTTPException(409, f"Already exporting this scene (job {busy[0].id})")
         return jobs.start(req.task, req.kwargs).summary()
 
     @app.get("/api/jobs")

@@ -76,6 +76,33 @@ def find_sortings(root, max_depth=MAX_DEPTH):
     return sorted(found)
 
 
+HISTOLOGY_SUFFIXES = (".tif", ".tiff")
+REGISTRATION_MARKERS = ("brainreg.json", "falknerephys_register.json")  # files in a registration's output folder
+
+
+def _is_registration_output(d):
+    # by marker file, or by register.registration_dir's names (a run in progress has no marker yet)
+    return any((d / m).is_file() for m in REGISTRATION_MARKERS) or re.fullmatch(r"brainreg(_ds\d+)?", d.name)
+
+
+def find_histology(root, max_depth=1):
+    """
+    Histology stacks (``.tif``/``.tiff``) in a recording folder or up to ``max_depth`` levels
+    below it, sorted. Never inside a Phy folder or a registration's output folder.
+    """
+    root = Path(root)
+    if not root.is_dir():
+        raise FileNotFoundError(f"Not a folder: {root}")
+    found, level = [], [root]
+    for depth in range(max_depth + 1):
+        found += [f for d in level for f in sorted(d.iterdir())
+                  if f.is_file() and f.suffix.lower() in HISTOLOGY_SUFFIXES and not f.name.endswith(".partial.tiff")]
+        if depth < max_depth:
+            level = [d for p in level for d in sorted(p.iterdir())
+                     if d.is_dir() and not is_sorting(d) and not _is_registration_output(d)]
+    return sorted(found)
+
+
 def find_sorting(path):
     """
     Resolve ``path`` to exactly one Phy folder.

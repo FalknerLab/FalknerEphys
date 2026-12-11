@@ -19,6 +19,21 @@ def bombcell(phy_path):
     run_on_sorting(phy_path, do_plots=False)
 
 
+def brainreg(tiff_path, vox_dims=(10, 5.91, 5.91), orientation="sal", atlas="allen_mouse_25um", downsample=1.0):
+    from falknerephys.register import run_registration
+    run_registration(tiff_path, vox_dims=vox_dims, orientation=orientation, atlas=atlas, downsample=float(downsample))
+
+
+def scene_html(out_dir, min_sig=350, step=2):
+    from falknerephys.register import export_scene_html
+    export_scene_html(out_dir, min_sig=float(min_sig), step=int(step))
+
+
+def view_registration(out_dir, viewer="brainrender", min_sig=350):
+    from falknerephys.register import view_registration as view
+    view(out_dir, viewer=viewer, min_sig=float(min_sig))
+
+
 def _echo(text="", fail=False, sleep=0):  # for tests
     import time
     print(text, flush=True)
@@ -27,7 +42,8 @@ def _echo(text="", fail=False, sleep=0):  # for tests
         raise RuntimeError("asked to fail")
 
 
-TASKS = {"kilosort": kilosort, "bombcell": bombcell, "echo": _echo}
+TASKS = {"kilosort": kilosort, "bombcell": bombcell, "brainreg": brainreg, "scene_html": scene_html,
+         "view_registration": view_registration, "echo": _echo}
 
 
 def main(argv=None):

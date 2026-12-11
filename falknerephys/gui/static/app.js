@@ -27,10 +27,11 @@ function tab(name) {
   history.replaceState(null, "", "#" + name);
   if (name === "sorting") loadSorting();
   else if (name === "curation") loadCuration();
+  else if (name === "register") loadRegister();
   else if (name === "analysis") loadAnalysis();
   else drawAll();
 }
-const TABS = ["recording", "sorting", "curation", "analysis"];
+const TABS = ["recording", "sorting", "curation", "register", "analysis"];
 for (const t of TABS) $("tab-" + t).onclick = () => tab(t);
 
 // ------------------------------------------------------------------ recording
@@ -60,6 +61,7 @@ async function loadRecording(path) {
   if (daqs.length) loadDaq(0);
   if (!$("pane-sorting").hidden) loadSorting();
   if (!$("pane-curation").hidden) loadCuration();
+  if (!$("pane-register").hidden) loadRegister();
   if (!$("pane-analysis").hidden) loadAnalysis();
 }
 
@@ -682,6 +684,195 @@ $("anrun").onclick = runAnalysis;
 $("ansel").onchange = e => { ana.sorting = e.target.value; ana.data = {}; showFamily(); };
 $("anunits").onchange = () => { ana.data = {}; showFamily(); };
 
+// ------------------------------------------------------------------ register
+// Histology -> atlas with brainreg (a job), then 2D checks (slices drawn here from the server's
+// 8-bit planes), a 3D page exported by brainrender, or a desktop viewer on the server's machine.
+const reg = {info: null, path: "", res: null, slices: [null, null, null], idx: [null, null, null], req: [0, 0, 0], poll: null, scenePoll: null};
+const post = (task, kwargs) => api("/api/jobs", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({task, kwargs})});
+const factorLabel = f => f === 1 ? "full resolution" : `downsampled ×${f}`;
+
+async function loadRegister(force) {
+  if (!st.rec && !st.path) { $("reg-empty").hidden = false; $("reg-empty").textContent = "Load a recording first."; $("reg").hidden = true; return; }
+  if (!force && reg.info && reg.path === st.path) return;
+  $("reg-empty").hidden = false; $("reg-empty").textContent = "Looking for histology stacks…";
+  const path = st.path;
+  let info;
+  try { info = await api("/api/register?" + q({path})); } catch (e) { $("reg-empty").textContent = e.message; $("reg").hidden = true; return; }
+  if (path !== st.path) return;
+  const keep = reg.info && reg.path === path ? {stack: $("regstack").value, res: $("regres").value} : null;
+  reg.info = info; reg.path = path;
+  if (!info.stacks.length) { $("reg-empty").textContent = "No histology stack (.tif/.tiff) in this recording folder or one level below it."; $("reg").hidden = true; return; }
+  $("reg-empty").hidden = true; $("reg").hidden = false;
+  $("regstack").innerHTML = info.stacks.map((s, i) => `<option value="${i}">${esc(s.path)}</option>`).join("");
+  if (keep && +keep.stack < info.stacks.length) $("regstack").value = keep.stack;
+  if (!$("vz").value) { [$("vz").value, $("vy").value, $("vx").value] = info.vox_dims; $("regatlas").value = info.atlas; }
+  showStack();
+  // finished registrations, any stack, any resolution
+  const done = info.stacks.flatMap(s => s.registrations.filter(r => r.done).map(r => ({...r, stack: s.path})));
+  $("regres").innerHTML = done.map(r => `<option value="${esc(r.out_dir)}">${esc(r.out_dir)}</option>`).join("");
+  $("regview").hidden = $("reg3d").hidden = !done.length;
+  if (done.length) {
+    const want = keep && done.some(r => r.out_dir === keep.res) ? keep.res : (reg.res && done.some(r => r.out_dir === reg.res.out_dir) ? reg.res.out_dir : done[0].out_dir);
+    $("regres").value = want; openResult(done.find(r => r.out_dir === want));
+  }
+  const running = info.stacks.flatMap(s => s.registrations).find(r => r.running_job);
+  if (running) watchReg(running.running_job);
+}
+
+function currentReg() {
+  const s = reg.info.stacks[+$("regstack").value], f = +$("regds").value;
+  return {stack: s, r: s.registrations.find(r => r.downsample === f)};
+}
+
+function showStack() {
+  const {stack: s, r} = currentReg(), [z, y, x] = s.shape;
+  $("regshape").textContent = `${z} × ${y} × ${x} · ${s.dtype} · ${fmtBytes(s.size_bytes)}`;
+  const f = +$("regds").value;
+  $("regdsnote").textContent = f === 1 ? "brainreg reads the whole stack" : `${z} × ${Math.round(y * f)} × ${Math.round(x * f)} stack, made first and kept in the output folder`;
+  $("regout").textContent = r.out_dir;
+  $("regrun").disabled = !!r.done || !!r.running_job;
+  $("regrun").textContent = r.done ? "Registered" : "Run brainreg";
+  $("regstat").textContent = r.done ? `Done${r.provenance ? " · " + r.provenance.finished : ""}. To register again, delete the output folder.` : "";
+}
+
+$("regstack").onchange = showStack;
+$("regds").onchange = showStack;
+$("regrun").onclick = async () => {
+  const {stack: s} = currentReg();
+  try {
+    const job = await post("brainreg", {tiff_path: s.path, downsample: +$("regds").value, orientation: $("regorient").value.trim(),
+      atlas: $("regatlas").value.trim(), vox_dims: [+$("vz").value, +$("vy").value, +$("vx").value]});
+    $("reglog").textContent = ""; watchReg(job.id);
+  } catch (e) { $("regstat").textContent = e.message; }
+};
+
+// One job at a time per panel: poll its log, enable Cancel, and call done(job) when it ends.
+function pollJob(id, {log, stat, cancel, label, done}) {
+  let since = 0;
+  if (cancel) { cancel.hidden = false; cancel.onclick = () => api(`/api/jobs/${id}/cancel`, {method: "POST"}).catch(e => (stat.textContent = e.message)); }
+  if (log) log.hidden = false;
+  const timer = setInterval(poll, 1000);
+  async function poll() {
+    let j;
+    try { j = await api(`/api/jobs/${id}?since=${since}`); } catch (e) { stat.textContent = e.message; clearInterval(timer); return; }
+    since = j.next;
+    if (log && j.lines.length) {
+      const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+      log.textContent += j.lines.join("\n") + "\n";
+      if (atEnd) log.scrollTop = log.scrollHeight;
+    }
+    stat.textContent = `${label} job ${j.id}: ${j.status} · ${(((j.ended || Date.now() / 1000) - j.started) / 60).toFixed(1)} min`;
+    if (j.status !== "running") {
+      clearInterval(timer); if (cancel) cancel.hidden = true;
+      if (!log && j.status === "failed") stat.textContent += ` · ${j.lines.slice(-1)[0] || ""}`;
+      done(j);
+    }
+  }
+  poll();
+  return timer;
+}
+
+function watchReg(id) {
+  clearInterval(reg.poll);
+  $("regrun").disabled = true;
+  reg.poll = pollJob(id, {log: $("reglog"), stat: $("regstat"), cancel: $("regcancel"), label: "brainreg",
+    done: j => { $("regrun").disabled = false; if (j.status === "done") loadRegister(true); }});
+}
+
+// ---- 2D check
+function openResult(r) {
+  if (!r) return;
+  const same = reg.res && reg.res.out_dir === r.out_dir;
+  reg.res = r;
+  if (!same) { reg.idx = [null, null, null]; reg.slices = [null, null, null]; $("sceneframe").hidden = true; $("sceneframe").removeAttribute("src"); }
+  const p = r.provenance;
+  $("reg-note").textContent = "";
+  $("scenestat").textContent = r.scene ? "" : "No 3D view built yet for this result.";
+  $("regscene").textContent = r.scene ? "Rebuild 3D view" : "Build 3D view";
+  if (r.scene) showScene();
+  $("slicestat").textContent = p ? `${factorLabel(p.downsample)} · brainreg voxels ${p.brainreg_voxel_um.map(v => v.toFixed(2)).join(" × ")} µm · ${r.atlas}` : r.atlas;
+  for (let a = 0; a < 3; a++) fetchSlice(a);
+}
+
+let sliceTimers = [];
+function fetchSlice(a, delay = 0) {
+  clearTimeout(sliceTimers[a]);
+  sliceTimers[a] = setTimeout(() => doFetchSlice(a), delay);
+}
+async function doFetchSlice(a) {
+  const r = reg.res; if (!r) return;
+  const space = $("regspace").value, req = ++reg.req[a];
+  const params = {out_dir: r.out_dir, space, axis: a};
+  if (reg.idx[a] !== null) params.index = reg.idx[a];
+  try {
+    const d = await api("/api/register/slice?" + q(params));
+    if (req !== reg.req[a] || r !== reg.res) return;
+    const raw = atob(d.image), bnd = atob(d.boundaries);
+    d.px = Uint8Array.from(raw, c => c.charCodeAt(0)); d.edge = Uint8Array.from(bnd, c => c.charCodeAt(0));
+    reg.slices[a] = d; reg.idx[a] = d.index;
+    const sl = $("slr" + a); sl.max = d.n - 1; sl.value = d.index;
+    const plane = r.planes ? r.planes[a] : `axis ${a}`;
+    $("slcap" + a).textContent = `${plane[0].toUpperCase() + plane.slice(1)} · plane ${d.index + 1} of ${d.n}`;
+    drawSlice(a);
+  } catch (e) { if (req === reg.req[a]) $("slicestat").textContent = e.message; }
+}
+
+function drawSlice(a) {
+  const d = reg.slices[a], fig = $("sl" + a), c = fig.querySelector("canvas");
+  if (!d || $("pane-register").hidden || !fig.clientWidth) return;
+  const gain = +$("regcon").value / 100, outline = $("regbound").checked;
+  const off = document.createElement("canvas"); off.width = d.cols; off.height = d.rows;
+  const g0 = off.getContext("2d"), img = g0.createImageData(d.cols, d.rows);
+  for (let i = 0; i < d.px.length; i++) {
+    const o = 4 * i;
+    if (outline && d.edge[i]) { img.data[o] = 232; img.data[o + 1] = 37; img.data[o + 2] = 26; }
+    else { const v = Math.min(255, d.px[i] * gain); img.data[o] = img.data[o + 1] = img.data[o + 2] = v; }
+    img.data[o + 3] = 255;
+  }
+  g0.putImageData(img, 0, 0);
+  const r = devicePixelRatio || 1, W = fig.clientWidth, H = fig.clientHeight;
+  c.width = W * r; c.height = H * r;
+  const g = c.getContext("2d"); g.setTransform(r, 0, 0, r, 0, 0);
+  const k = Math.min(W / d.cols, H / d.rows), w = d.cols * k, h = d.rows * k;  // voxels are square: keep the aspect
+  g.imageSmoothingEnabled = false; g.drawImage(off, (W - w) / 2, (H - h) / 2, w, h);
+}
+function drawSlices() { for (let a = 0; a < 3; a++) drawSlice(a); }
+
+for (let a = 0; a < 3; a++) $("slr" + a).oninput = e => { reg.idx[a] = +e.target.value; fetchSlice(a, 60); };
+$("regres").onchange = e => {
+  const r = reg.info.stacks.flatMap(s => s.registrations).find(x => x.out_dir === e.target.value); openResult(r);
+};
+$("regspace").onchange = () => { reg.idx = [null, null, null]; for (let a = 0; a < 3; a++) fetchSlice(a); };
+$("regbound").onchange = drawSlices;
+$("regcon").oninput = drawSlices;
+
+// ---- 3D: an exported page in an iframe, or a desktop viewer on the server's machine
+function showScene() {
+  const f = $("sceneframe");
+  f.src = "/api/register/scene?" + q({out_dir: reg.res.out_dir, v: Date.now()});
+  f.hidden = false;
+}
+$("regscene").onclick = async () => {
+  const r = reg.res; if (!r) return;
+  try {
+    const job = await post("scene_html", {out_dir: r.out_dir, min_sig: +$("regsig").value});
+    $("regscene").disabled = true;
+    clearInterval(reg.scenePoll);
+    reg.scenePoll = pollJob(job.id, {stat: $("scenestat"), label: "3D export",
+      done: j => { $("regscene").disabled = false; if (j.status === "done" && r === reg.res) { r.scene = true; $("regscene").textContent = "Rebuild 3D view"; showScene(); } }});
+  } catch (e) { $("scenestat").textContent = e.message; }
+};
+async function openViewer(viewer) {
+  const r = reg.res; if (!r) return;
+  try {
+    const job = await post("view_registration", {out_dir: r.out_dir, viewer, min_sig: +$("regsig").value});
+    $("scenestat").textContent = `Opening ${viewer} on the server's machine (job ${job.id}); it ends when you close the window.`;
+    pollJob(job.id, {stat: $("scenestat"), label: viewer, done: () => {}});
+  } catch (e) { $("scenestat").textContent = e.message; }
+}
+$("regbr").onclick = () => openViewer("brainrender");
+$("regnap").onclick = () => openViewer("napari");
+
 // ------------------------------------------------------------------ start
 const ro = new ResizeObserver(() => drawAll());
 ro.observe($("trace")); ro.observe($("daq"));
@@ -689,6 +880,8 @@ const ro2 = new ResizeObserver(() => drawUnitViews());
 ro2.observe($("wave")); ro2.observe($("acg"));
 const ro3 = new ResizeObserver(() => drawAnalysis());
 ro3.observe($("heat")); ro3.observe($("scatters"));
+const ro4 = new ResizeObserver(() => drawSlices());
+ro4.observe($("sl0"));
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { drawAll(); drawUnitViews(); drawAnalysis(); });
 (async () => {
   let start = "";

@@ -50,11 +50,14 @@ Not yet headless in the wider sense: core requirements still include desktop vie
   - `POST /api/curation/labels {sorting, labels: {id: label|null}}`: `io.spikes.write_labels`.
   - `GET /api/analysis/rates?sorting&units&bin_ms&smooth_ms&kernel&norm&width`: `analysis.sorting_units` + `unit_rates`, resampled (bin means) to the screen's width, normalized per unit (`analysis.normalize_rates`), units ordered by shank then depth.
   - `GET /api/analysis/embed?sorting&units&method&n_components&bin_ms&smooth_ms&kernel&zscore`: `analysis.embed_rates` (PCA/UMAP/t-SNE through `modeling.act_embed`), at most 4000 time bins.
+  - `GET /api/register?path=`: histology stacks in the recording (`io.recording.find_histology`, `register.stack_info`) and, per stack, the brainreg folder at each downsampling factor (`register.registration_dir`, `registration_info`), with running jobs.
+  - `GET /api/register/slice?out_dir&space&axis&index`: one plane (`register.registration_slice`) as 8-bit gray scaled between the volume's 0.5 and 99.8 percentiles (`register.intensity_range`, cached), plus the outline mask, both base64.
+  - `GET /api/register/scene?out_dir=`: the exported 3D page (`scene.html`), shown in an iframe.
   - `POST /api/jobs`, `GET /api/jobs/{id}?since=n`, `POST /api/jobs/{id}/cancel`: background jobs.
 - `jobs.py`: each job is its own process, `python -m falknerephys.gui.tasks <task> '<json kwargs>'`, so a crash or cancel can't take the server down. Output (stdout + stderr, progress bars split on `\r`) is kept per job (last 5000 lines); the page polls it every second. Jobs are in memory: they don't survive a server restart, and stopping the server terminates them.
-- `tasks.py`: the whitelist of what a job may run (`kilosort` -> `kilosort4.run_ks4`, `bombcell` -> `bombcell.run_on_sorting`). To expose a new step: library function first, then one line here.
+- `tasks.py`: the whitelist of what a job may run (`kilosort` -> `kilosort4.run_ks4`, `bombcell` -> `bombcell.run_on_sorting`, `brainreg` -> `register.run_registration`, `scene_html` -> `register.export_scene_html`, `view_registration` -> `register.view_registration`). To expose a new step: library function first, then one line here.
 - `static/`: `index.html`, `app.js`, `style.css`. Plain JS, no build step, no CDN (works offline); system fonts.
-- Tabs: **Recording** (stream list; probe map, click to pick 32 channels; filtered traces with window/start/scale; DAQ analog channel over the whole session, click to jump) and **Spike sorting** (per probe: input, output folder, batch size, drift blocks, device, GPU warning, Run/Cancel, live log; re-sorting needs a second click). **Curation** (below). **Analysis** (below, proof of concept). Unit matching is a placeholder.
+- Tabs: **Recording** (stream list; probe map, click to pick 32 channels; filtered traces with window/start/scale; DAQ analog channel over the whole session, click to jump) and **Spike sorting** (per probe: input, output folder, batch size, drift blocks, device, GPU warning, Run/Cancel, live log; re-sorting needs a second click). **Curation** (below). **Register** (below). **Analysis** (below, proof of concept). Unit matching is a placeholder.
 - Tests: `tests/test_gui.py` (rawview on synthetic SpikeGLX files, the API through FastAPI's TestClient, job run/fail/cancel), `tests/test_gui_split.py` (the split above), and `tests/test_real_data.py` (rawview and the API on the real example clip, when present).
 - Checked by hand on the full 32 min, 44.5 GB version of `example0` (NP2013 4-shank plus OneBox), since replaced by a 62 s clip (see Example data). A Kilosort run from the GUI was not done on it (CPU-only machine); the job path was checked with a failing run.
 
@@ -81,6 +84,19 @@ Library: `analysis.py` (`sorting_units`, `unit_rates`, `normalize_rates`, `embed
 
 Not done: behavior or DAQ on the same time axis (coloring the embedding by behavior, as `act_embed`'s plots did), a time window, saving results, running long embeddings as jobs (requests are synchronous; capped at 30 M rate cells and 4000 embedded points), clicking a point to find its time.
 
+## Register tab (2026-12-11)
+
+Registers a recording's histology stack to the Allen CCF with brainreg and shows the result. Scope for now, decided with the user: confirm the example registers and can be seen; **shank segmentation and channel -> region are not in the tab** (`auto_segment_tracks` / `manual_segment_tracks` are unchanged and will be overhauled separately). Placed before Analysis.
+
+- **Input.** Stacks are any `.tif`/`.tiff` in the recording folder or one level below (`io.recording.find_histology`; spec: `recording-format.md` section 6b). Voxel sizes (z, y, x) default to 10 x 5.91 x 5.91 µm and orientation `sal` (the lab's light-sheet stacks; confirmed for `example0`), atlas `allen_mouse_25um`, all editable.
+- **Downsampling option** (none, 0.5 or 0.25, in y and x only; z is already 10 µm). `register.downsample_stack` shrinks each plane by area averaging and keeps the result as `input_ds50.tiff` / `input_ds25.tiff` in the output folder; brainreg then gets the downsampled stack's true voxel sizes. Each factor has its own output folder (`brainreg`, `brainreg_ds50`, `brainreg_ds25` next to the stack), so results at different resolutions never overwrite each other. `falknerephys_register.json` records the source, factor, voxel sizes, orientation, atlas and brainreg version.
+- **Run** is a `brainreg` job (live log, cancel). brainreg skips a folder that already has `downsampled_standard.tiff`, so a finished result shows "Registered"; to redo it, delete the folder.
+- **2D check (in the browser).** Three orthogonal planes (coronal, horizontal, sagittal, named from the atlas orientation) with a slider each, of either the sample warped into the atlas (outlines from the atlas annotation) or the atlas warped onto the sample (brainreg's `boundaries.tiff`). Python cuts and scales the plane; JS only draws it (outline toggle, brightness). The main "did it work?" view: fast, offline, no OpenGL.
+- **3D in the browser.** "Build 3D view" is a `scene_html` job: brainrender draws the atlas and the registered signal above "Min signal" (every 2nd voxel) offscreen and exports a k3d page (`scene.html` in the output folder). k3d's default "full" snapshot inlines its JavaScript, so the page works offline; it is served by `/api/register/scene` into an iframe. It is a file of the data, not part of `gui/static/`.
+- **Desktop viewers.** "Open in brainrender" / "Open in napari" are `view_registration` jobs that open a window on the machine running the server (always this machine: the server listens on localhost). napari opens brainreg's folder through brainglobe-napari-io. The job lasts until the window closes; Cancel closes it. `view_registration` sets `QT_API=pyqt6` if unset, since PyQt5 is still installed in the env and napari needs Qt 6.
+- **Checked on `example0`** (`DAE012_chan0.tiff`, 643 x 2560 x 2160 uint16, 7.1 GB): x0.25 took ~1 min to downsample + 2 min 16 s in brainreg; x0.5 ~2 min 41 s in brainreg; full resolution (started from the tab's Run button) 3 min 11 s, peaking at 9.8 GB of RAM while brainreg loads the stack (32 GB machine). Outlines line up with the tissue in all three planes in both spaces. The 3D page (2.7 MB) took ~35 s; brainrender and napari windows opened from the tab.
+- Not done: shank tracks and channel locations in the views, choosing the channel for multi-channel histology, deleting/redoing a registration from the tab, the `register` extra.
+
 ## Library surface the GUI will drive
 
 | Area | Functions | Notes for GUI |
@@ -91,7 +107,7 @@ Not done: behavior or DAQ on the same time axis (coloring the embedding by behav
 | Loading | `io.spikes.load_phy` | `as_spiketrains=True` returns `SpikeTrains` (seconds) with unit metadata. |
 | Alignment / rates | `timeseries.Clock`/`TimeSeries`/`SpikeTrains`/`align`; `trials.split_trials_from_daq` (not yet migrated) | Core concern: see CLAUDE.md "Multi-rate time alignment". |
 | Analysis / modeling | `analysis.sorting_units`/`unit_rates`/`embed_rates` (Analysis tab); `modeling.run_reg_decoder`, `run_rc_glm`, `act_embed`, `bayesian_decode`, … | CPU-heavy (joblib). |
-| Registration | `register.register_probes` and helpers | Long-running; brainrender/napari visualization is desktop-native. |
+| Registration | `register.run_registration`, `registration_info`, `registration_slice`, `export_scene_html`, `view_registration` (Register tab); `register_probes`, segmentation helpers | brainreg as a job; 2D checks served as planes; 3D as an exported k3d page or a desktop window. |
 | Raw I/O | `io/recording.py`, `io/spikeglx.py` (streams), `io/probe.py` (geometry), `io/sync.py` (alignment) | Current lab system is Neuropixels; layout in `recording-format.md`. `run_ks4` no longer opens a channel-map dialog (probe from `.meta`). |
 
 ## Design considerations
@@ -107,7 +123,7 @@ These are known issues to resolve, not decisions yet:
   - results persisted to disk next to the data, as the CLI does now
 - **Visualizing large data.** Downsample or aggregate in Python before sending anything to the browser: rasters, rate heatmaps, waveforms, DAQ traces.
 - **Multi-rate alignment in the UI.** Viewing spikes, behavior, and DAQ on one shared time axis is a central use case. The backend should return data already aligned to a common timebase in seconds, with each stream's rate and offset explicit.
-- **3D anatomy (brainrender/napari).** These are desktop viewers. Decide whether to keep launching them natively or to render in-browser later.
+- **3D anatomy (brainrender/napari).** Decided 2026-12-11 (Register tab): both. 2D planes and an exported k3d page in the browser; brainrender and napari windows launched as jobs on the server's machine for full interaction (and, later, manual segmentation).
 - **Example data.** `D:\ephys_demo_data\example0` (lab machine) is now a 62 s clip of a real recording: NP2013 4-shank `.ap.bin` (1.4 GB) + OneBox, SpikeGLX output as written, unsorted. It replaced the 32 min, 44.5 GB recording on 2026-12-10. `tests/test_real_data.py` uses it (path from `$FALKNEREPHYS_EXAMPLE_DATA`, else that default; skipped if absent). It was recorded with sync disabled, so it can't check sync alignment. The user sorted it with Kilosort4 on 2026-12-10 (`DAE012_Day24_test_g0_imec0/DAE012_Day24_test_g0_t0.imec0_kilosort4/`, 246 clusters, Kilosort's labels only); Bombcell 0.89 on a copy gave 24 GOOD, 208 MUA, 13 NOISE, 1 NON-SOMA.
 
 ## Open decisions
@@ -129,3 +145,4 @@ These are known issues to resolve, not decisions yet:
 - 2026-12-10: `example0` replaced by a 62 s real clip (same folder), small enough for tests: `tests/test_real_data.py`.
 - 2026-12-10: Curation tab built as "Phy-lite", not a Phy rewrite: labels and a few metrics/views here, merges and splits in Phy on the same folder. Labels go to Phy's own `cluster_group.tsv` on every click; Kilosort's pre-filled labels are told apart by the file's header. Bombcell can be run as a job and its label explained per unit. Details in "Curation tab" above.
 - 2026-12-10: Analysis tab started as a proof of concept: analyses grouped in families of (nestable) buttons. Two families: Firing rates (binned + smoothed heatmap) and Population (PCA, UMAP, t-SNE via `modeling.act_embed`). New library module `analysis.py`. Requests run synchronously, not as jobs, with caps on size.
+- 2026-12-11: Register tab (before Analysis): brainreg as a job with an optional 0.5 / 0.25 in-plane downsampling first, 2D plane checks in the browser in atlas and sample space, a 3D brainrender scene exported as a self-contained k3d page in an iframe, and brainrender/napari windows launched on the server's machine. Minimal changes to `register.py` (lazy imports, brainreg failures now raise); segmentation left for a later overhaul. Details in "Register tab" above.

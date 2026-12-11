@@ -40,18 +40,23 @@ falknerephys/
                          normalize_rates, embed_rates (PCA/UMAP/t-SNE via modeling.act_embed)
   modeling.py     640    [lab] decoders, GLM, embeddings, Bayesian decoder, Granger,
                          functional connectivity, mutual information, simulators
-  register.py     432    [lab] tiff stack, brainreg, shank tracing, channel -> Allen CCF, brainrender views
+  register.py     714    [lab] tiff stack, brainreg, shank tracing, channel -> Allen CCF, brainrender views;
+                         for the GUI's Register tab: run_registration (optional in-plane downsample_stack first,
+                         registration_dir per factor, provenance JSON), registration_info, registration_slice,
+                         intensity_range, export_scene_html (k3d page), view_registration (brainrender/napari);
+                         heavy imports inside functions
   plotting.py     326    [lab] matplotlib helpers, fempl_style
   rawview.py     101    [lab] raw-data views for inspection: filter_window (high-pass + CAR of a probe window),
                          minmax_columns (reduce to screen width), envelope (whole-file DAQ min/max)
   gui/                   [lab] web GUI, optional (`gui` extra); the library never imports it (see features/web-gui.md)
-    server.py     388    FastAPI JSON API over the library + static page; serve()
+    server.py     546    FastAPI JSON API over the library + static page; serve()
     jobs.py       102    JobManager: pipeline steps as subprocesses, log kept per job, cancel
-    tasks.py       43    job process entry point; whitelist of library calls (kilosort, bombcell)
+    tasks.py       59    job process entry point; whitelist of library calls (kilosort, bombcell, brainreg,
+                         scene_html, view_registration)
     static/              index.html, app.js, style.css (presentation only, no analysis)
   io/
-    recording.py  155    [lab] find/check recording files per features/recording-format.md:
-                         read_meta, check_bin, find_sorting(s), probe_files_for_sorting (stdlib only)
+    recording.py  182    [lab] find/check recording files per features/recording-format.md:
+                         read_meta, check_bin, find_sorting(s), probe_files_for_sorting, find_histology (stdlib only)
     spikes.py     268    [lab] load_phy: Phy-format folder -> SpikeTrains (numpy + timeseries only);
                          Phy's label file: read_labels, write_labels, labels_curated; read_cluster_tsv
                          (by header); cluster_metadata (peak channel/depth/shank from templates); unwhiten
@@ -108,9 +113,9 @@ Arrows point from importer to imported. Only `falknerephys` modules are shown.
 
  gui/server.py --> rawview.py --> timeseries.py
                --> io/spikeglx.py, io/recording.py; io/probe.py and kilosort4.py lazily (per endpoint)
- gui/server.py --(lazy, per endpoint)--> curation.py, bombcell.py (results only), io/spikes.py, analysis.py
+ gui/server.py --(lazy, per endpoint)--> curation.py, bombcell.py (results only), io/spikes.py, analysis.py, register.py
  analysis.py --> timeseries.py; curation.py, io/spikes.py, modeling.py lazily
- gui/tasks.py --(lazy, in the job process)--> kilosort4.py, bombcell.py
+ gui/tasks.py --(lazy, in the job process)--> kilosort4.py, bombcell.py, register.py
 
  io/whitematter.py ---> io/spikes.py ---------------------------> timeseries.py  <-- modeling.py
    (load_phy)                                                          ^
@@ -180,6 +185,10 @@ timeseries: SpikeTrains --bin/firing_rate--> TimeSeries ---- align() ----> commo
         +--> plotting
 
 (raw) light-sheet histology tiffs --register.make_tiff_stack--> brainreg --> shank tracks --> channel -> CCF region
+histology stack in the recording folder (io.recording.find_histology)
+   --register.run_registration [downsample_stack x0.5/x0.25 in y,x]--> brainreg
+   --> <stack folder>/brainreg[_ds50|_ds25]/ (brainreg's tiffs + brainreg.json + falknerephys_register.json)
+   --> registration_slice (2D check), export_scene_html (scene.html), view_registration (desktop)
 ```
 
 ### 1.5 CLI surface (`cli.py`)
@@ -339,3 +348,4 @@ The review also lists unverified findings (in `spikesort`, `io/npx`, `io/whitema
 - 2026-12-10: `example0` is now a 62 s real clip (NP2013 4-shank + OneBox, 1.4 GB, sync disabled), replacing the 44.5 GB recording. Added `tests/test_real_data.py` (discovery, gains and geometry from its `.meta`, raw views, GUI API), skipped where the clip isn't present (`$FALKNEREPHYS_EXAMPLE_DATA`).
 - 2026-12-10: Curation ("Phy-lite") in the GUI. New `curation.py` (unit metrics, autocorrelogram, amplitude over time, template and raw waveforms). `io/spikes.py` gains Phy's label file I/O (`read_labels`, `write_labels` in Phy's `cluster_id<TAB>group` format, `labels_curated` from the header), `read_cluster_tsv`, `cluster_metadata`, `unwhiten`; `load_phy` now reads `cluster_info.tsv` by column name and, without one, takes unit metadata from the templates (was `None`). `bombcell.py` reads saved results by cluster ID without importing bombcell (`read_results`, `good_units` fixed, `explain_unit`), and `run_on_sorting` finds the raw data and refuses without it. GUI: Curation tab, `/api/curation`, `/api/curation/unit`, `POST /api/curation/labels`, `bombcell` job. Two step-1 bugs fixed. Tests `test_curation.py`; `test_real_data.py` no longer assumes the clip is unsorted.
 - 2026-12-10: Analysis tab (proof of concept) in the GUI. New `analysis.py` (`sorting_units` by label set, `unit_rates`, `normalize_rates`, `embed_rates`), imports `timeseries` and lazily `curation`, `io/spikes`, `modeling`. `modeling.act_embed`: t-SNE honours `n_comp` (max 3) with a perplexity capped for short inputs, `random_state` argument, an error for unknown methods, and UMAP keeps its 0.5 layout on umap-learn >= 0.6. GUI: `/api/analysis/rates`, `/api/analysis/embed`. Tests `test_analysis.py`.
+- 2026-12-11: Register tab in the GUI (brainreg + brainglobe views). `register.py`: heavy imports (brainrender, sklearn, opencv, networkx, matplotlib, joblib) moved inside functions; `register_brain` runs brainreg as an argument list with this interpreter and `check=True` (a failed brainreg used to pass silently); new `run_registration` (optional in-plane `downsample_stack` by 0.5 or 0.25 first, output `brainreg`/`brainreg_ds50`/`brainreg_ds25` via `registration_dir`, `falknerephys_register.json`), `stack_info`, `registration_info`, `registration_slice`, `intensity_range`, `export_scene_html`, `view_registration`. Segmentation untouched. `io/recording.find_histology`. GUI: `/api/register`, `/api/register/slice`, `/api/register/scene`; jobs `brainreg`, `scene_html`, `view_registration`. Tests `test_register.py`; registered `example0`'s stack at x0.25 and x0.5.
