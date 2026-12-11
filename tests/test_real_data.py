@@ -150,8 +150,8 @@ def test_histology_registration_of_the_example():
     from falknerephys import register
     from falknerephys.io.recording import find_histology
     stacks = find_histology(ROOT)
-    assert [s.name for s in stacks] == ["DAE012_chan0.tiff"]
-    assert register.stack_info(stacks[0])["shape"] == [643, 2560, 2160]
+    assert [s.name for s in stacks] == ["DAE012_chan1.tiff"]
+    assert register.stack_info(stacks[0])["shape"] == [642, 2560, 2160]
     done = [register.registration_info(register.registration_dir(stacks[0], f)) for f in register.DOWNSAMPLE_FACTORS]
     done = [r for r in done if r["done"]]
     if not done:

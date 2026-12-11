@@ -112,6 +112,7 @@ When designing new pipelines, treat alignment as a first-class, reusable compone
 
 - **Current example: `example0`**, a 62 s clip of a real recording (since 2026-12-10, replacing a 32 min, 44.5 GB one): NP2013 4-shank `.ap.bin`/`.ap.meta` (1.4 GB, Quad-base headstage, `imMaxInt` 2048) + OneBox `obx0`, SpikeGLX output as written, unsorted. Not in git. On the lab machine at `D:\ephys_demo_data\example0`; elsewhere set `FALKNEREPHYS_EXAMPLE_DATA`. `tests/test_real_data.py` uses it, taking expected values from its `.meta`.
   - It was recorded with sync disabled (`syncSourceIdx=0`), so it can't test sync alignment. Sorted with Kilosort4 on 2026-12-10 (labels not curated); `test_real_data.py` checks curation on it read-only.
+  - Histology: `DAE012_chan1.tiff` (642 x 2560 x 2160 light-sheet stack, 10 x 5.91 x 5.91 µm, orientation `sal`), registered with brainreg at full resolution into `brainreg/` (2026-12-11); `test_real_data.py` checks the registration read-only.
 - The White Matter demo (`demos/wm/`, `io/whitematter.py`) is legacy but still a reference for multi-stream design: DAQ `.h5`, SLEAP `.h5`, and Phy output in one folder. It is not representative of current lab data.
 
 ### Recording format
