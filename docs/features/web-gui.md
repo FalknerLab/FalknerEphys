@@ -48,11 +48,13 @@ Not yet headless in the wider sense: core requirements still include desktop vie
   - `GET /api/curation?sorting=`: one row per cluster (`curation.unit_metrics`), its label (`io.spikes.read_labels`), Bombcell's label if it ran (`bombcell.read_results`), whether labels are curated, whether the raw `.ap.bin` is there, the Phy command. Metrics cached per sorting until its files change; about 0.5 s for example0's 246 units.
   - `GET /api/curation/unit?sorting&cluster`: 12 nearest channels' template and (with the `.ap.bin`) 100 raw spikes' mean plus 20 of them, autocorrelogram (±50 ms, 0.5 ms bins), up to 3000 amplitudes over time, Bombcell's tests (`bombcell.explain_unit`). 25–150 ms per unit.
   - `POST /api/curation/labels {sorting, labels: {id: label|null}}`: `io.spikes.write_labels`.
+  - `GET /api/analysis/rates?sorting&units&bin_ms&smooth_ms&kernel&norm&width`: `analysis.sorting_units` + `unit_rates`, resampled (bin means) to the screen's width, normalized per unit (`analysis.normalize_rates`), units ordered by shank then depth.
+  - `GET /api/analysis/embed?sorting&units&method&n_components&bin_ms&smooth_ms&kernel&zscore`: `analysis.embed_rates` (PCA/UMAP/t-SNE through `modeling.act_embed`), at most 4000 time bins.
   - `POST /api/jobs`, `GET /api/jobs/{id}?since=n`, `POST /api/jobs/{id}/cancel`: background jobs.
 - `jobs.py`: each job is its own process, `python -m falknerephys.gui.tasks <task> '<json kwargs>'`, so a crash or cancel can't take the server down. Output (stdout + stderr, progress bars split on `\r`) is kept per job (last 5000 lines); the page polls it every second. Jobs are in memory: they don't survive a server restart, and stopping the server terminates them.
 - `tasks.py`: the whitelist of what a job may run (`kilosort` -> `kilosort4.run_ks4`, `bombcell` -> `bombcell.run_on_sorting`). To expose a new step: library function first, then one line here.
 - `static/`: `index.html`, `app.js`, `style.css`. Plain JS, no build step, no CDN (works offline); system fonts.
-- Tabs: **Recording** (stream list; probe map, click to pick 32 channels; filtered traces with window/start/scale; DAQ analog channel over the whole session, click to jump) and **Spike sorting** (per probe: input, output folder, batch size, drift blocks, device, GPU warning, Run/Cancel, live log; re-sorting needs a second click). **Curation** (below). Unit matching and Analysis tabs are placeholders.
+- Tabs: **Recording** (stream list; probe map, click to pick 32 channels; filtered traces with window/start/scale; DAQ analog channel over the whole session, click to jump) and **Spike sorting** (per probe: input, output folder, batch size, drift blocks, device, GPU warning, Run/Cancel, live log; re-sorting needs a second click). **Curation** (below). **Analysis** (below, proof of concept). Unit matching is a placeholder.
 - Tests: `tests/test_gui.py` (rawview on synthetic SpikeGLX files, the API through FastAPI's TestClient, job run/fail/cancel), `tests/test_gui_split.py` (the split above), and `tests/test_real_data.py` (rawview and the API on the real example clip, when present).
 - Checked by hand on the full 32 min, 44.5 GB version of `example0` (NP2013 4-shank plus OneBox), since replaced by a 62 s clip (see Example data). A Kilosort run from the GUI was not done on it (CPU-only machine); the job path was checked with a failing run.
 
@@ -68,6 +70,17 @@ Scope, decided with the user: **not a Phy rewrite.** The tab does what most unit
 - **Raw waveforms** are high-pass filtered (300 Hz, zero phase) snippets with each channel's median removed, like Phy's waveform view, not Kilosort's preprocessing. Spike time is sample 41 of the raw window and template sample `int(20*nt/61)` (Kilosort4's `nt0min`), so the two are drawn on one time axis.
 - Not done: bulk actions (e.g. "label all Bombcell GOOD as good"), per-unit notes, a "reviewed" flag separate from the label, Bombcell parameters from a lab file (pinning step B2).
 
+## Analysis tab (proof of concept, 2026-12-10)
+
+Analyses are grouped in **families**, one button each on the left of the tab; a family can open a row of sub-buttons (its methods). Two families so far, on one sorting and one unit set (labeled good, good + MUA, or all clusters; labels from `cluster_group.tsv`, curated or Kilosort's):
+
+- **Firing rates**: every unit binned (default 10 ms) and smoothed (Gaussian, boxcar or none; default 100 ms), shown as a units x time heatmap (z-score per unit, fraction of peak, or Hz), units by shank then depth with shank boundaries, and the population mean rate below. A sanity view of sorted activity, not an analysis result.
+- **Population**: dimensionality reduction of the population's smoothed rates, one point per time bin (default 100 ms bins, 200 ms smoothing, each unit z-scored first). Sub-buttons **PCA**, **UMAP**, **t-SNE** (2 or 3 components; t-SNE at most 3). Pairwise scatters colored by time; PCA adds variance explained. On example0 (63 good units, 621 bins): PCA < 1 s once loaded, UMAP ~8 s, t-SNE ~1 s; the first call loads `modeling` (umap/numba), ~20 s.
+
+Library: `analysis.py` (`sorting_units`, `unit_rates`, `normalize_rates`, `embed_rates`), which uses `timeseries.SpikeTrains.firing_rate` for rates and `modeling.act_embed` for embeddings. Times are seconds on the probe clock (`curation.sorting_clock`).
+
+Not done: behavior or DAQ on the same time axis (coloring the embedding by behavior, as `act_embed`'s plots did), a time window, saving results, running long embeddings as jobs (requests are synchronous; capped at 30 M rate cells and 4000 embedded points), clicking a point to find its time.
+
 ## Library surface the GUI will drive
 
 | Area | Functions | Notes for GUI |
@@ -77,7 +90,7 @@ Scope, decided with the user: **not a Phy rewrite.** The tab does what most unit
 | Unit matching | `unitmatch.prep_raw_unitmatch`, `run_unitmatch`, `run_deepunitmatch` | Two sessions in; long-running. |
 | Loading | `io.spikes.load_phy` | `as_spiketrains=True` returns `SpikeTrains` (seconds) with unit metadata. |
 | Alignment / rates | `timeseries.Clock`/`TimeSeries`/`SpikeTrains`/`align`; `trials.split_trials_from_daq` (not yet migrated) | Core concern: see CLAUDE.md "Multi-rate time alignment". |
-| Modeling | `modeling.run_reg_decoder`, `run_rc_glm`, `act_embed`, `bayesian_decode`, … | CPU-heavy (joblib). |
+| Analysis / modeling | `analysis.sorting_units`/`unit_rates`/`embed_rates` (Analysis tab); `modeling.run_reg_decoder`, `run_rc_glm`, `act_embed`, `bayesian_decode`, … | CPU-heavy (joblib). |
 | Registration | `register.register_probes` and helpers | Long-running; brainrender/napari visualization is desktop-native. |
 | Raw I/O | `io/recording.py`, `io/spikeglx.py` (streams), `io/probe.py` (geometry), `io/sync.py` (alignment) | Current lab system is Neuropixels; layout in `recording-format.md`. `run_ks4` no longer opens a channel-map dialog (probe from `.meta`). |
 
@@ -115,3 +128,4 @@ These are known issues to resolve, not decisions yet:
 - 2026-12-10: The front end / back end split is a hard rule, and the GUI is optional: fastapi and uvicorn moved from core requirements to the `gui` extra, so a headless install has no web stack. The lab env installs `.[gui]`. `falknerephys -gui` explains how to add it when missing. Enforced by `tests/test_gui_split.py`.
 - 2026-12-10: `example0` replaced by a 62 s real clip (same folder), small enough for tests: `tests/test_real_data.py`.
 - 2026-12-10: Curation tab built as "Phy-lite", not a Phy rewrite: labels and a few metrics/views here, merges and splits in Phy on the same folder. Labels go to Phy's own `cluster_group.tsv` on every click; Kilosort's pre-filled labels are told apart by the file's header. Bombcell can be run as a job and its label explained per unit. Details in "Curation tab" above.
+- 2026-12-10: Analysis tab started as a proof of concept: analyses grouped in families of (nestable) buttons. Two families: Firing rates (binned + smoothed heatmap) and Population (PCA, UMAP, t-SNE via `modeling.act_embed`). New library module `analysis.py`. Requests run synchronously, not as jobs, with caps on size.

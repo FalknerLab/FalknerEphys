@@ -36,7 +36,9 @@ falknerephys/
                          KS contam/label, peak channel/depth/shank), unit views (autocorrelogram,
                          amplitude_series, template_waveforms, raw_waveforms, nearest_channels), phy_command
   trials.py        31    [lab, legacy] split_trials_from_daq (to be rewritten on io/sync + timeseries)
-  modeling.py     635    [lab] decoders, GLM, embeddings, Bayesian decoder, Granger,
+  analysis.py     150    [lab] first-look population analyses (GUI Analysis tab): sorting_units, unit_rates,
+                         normalize_rates, embed_rates (PCA/UMAP/t-SNE via modeling.act_embed)
+  modeling.py     640    [lab] decoders, GLM, embeddings, Bayesian decoder, Granger,
                          functional connectivity, mutual information, simulators
   register.py     432    [lab] tiff stack, brainreg, shank tracing, channel -> Allen CCF, brainrender views
   plotting.py     326    [lab] matplotlib helpers, fempl_style
@@ -106,7 +108,8 @@ Arrows point from importer to imported. Only `falknerephys` modules are shown.
 
  gui/server.py --> rawview.py --> timeseries.py
                --> io/spikeglx.py, io/recording.py; io/probe.py and kilosort4.py lazily (per endpoint)
- gui/server.py --(lazy, per endpoint)--> curation.py, bombcell.py (results only), io/spikes.py
+ gui/server.py --(lazy, per endpoint)--> curation.py, bombcell.py (results only), io/spikes.py, analysis.py
+ analysis.py --> timeseries.py; curation.py, io/spikes.py, modeling.py lazily
  gui/tasks.py --(lazy, in the job process)--> kilosort4.py, bombcell.py
 
  io/whitematter.py ---> io/spikes.py ---------------------------> timeseries.py  <-- modeling.py
@@ -335,3 +338,4 @@ The review also lists unverified findings (in `spikesort`, `io/npx`, `io/whitema
 - 2026-12-10: Made the front end / back end split explicit and the GUI optional. fastapi and uvicorn moved from `requirements.txt` to the `gui` extra (`environment.yml` installs `.[gui]`), so `pip install falknerephys` is headless. `gui.missing_dependencies`; `falknerephys -gui` on a headless install exits with the install command. Added `tests/test_gui_split.py` (no library module imports `gui/` or a web package; the GUI uses public names only; the front end calls only `/api/`; core imports and `-gui` work with fastapi blocked). GUI API tests skip without fastapi.
 - 2026-12-10: `example0` is now a 62 s real clip (NP2013 4-shank + OneBox, 1.4 GB, sync disabled), replacing the 44.5 GB recording. Added `tests/test_real_data.py` (discovery, gains and geometry from its `.meta`, raw views, GUI API), skipped where the clip isn't present (`$FALKNEREPHYS_EXAMPLE_DATA`).
 - 2026-12-10: Curation ("Phy-lite") in the GUI. New `curation.py` (unit metrics, autocorrelogram, amplitude over time, template and raw waveforms). `io/spikes.py` gains Phy's label file I/O (`read_labels`, `write_labels` in Phy's `cluster_id<TAB>group` format, `labels_curated` from the header), `read_cluster_tsv`, `cluster_metadata`, `unwhiten`; `load_phy` now reads `cluster_info.tsv` by column name and, without one, takes unit metadata from the templates (was `None`). `bombcell.py` reads saved results by cluster ID without importing bombcell (`read_results`, `good_units` fixed, `explain_unit`), and `run_on_sorting` finds the raw data and refuses without it. GUI: Curation tab, `/api/curation`, `/api/curation/unit`, `POST /api/curation/labels`, `bombcell` job. Two step-1 bugs fixed. Tests `test_curation.py`; `test_real_data.py` no longer assumes the clip is unsorted.
+- 2026-12-10: Analysis tab (proof of concept) in the GUI. New `analysis.py` (`sorting_units` by label set, `unit_rates`, `normalize_rates`, `embed_rates`), imports `timeseries` and lazily `curation`, `io/spikes`, `modeling`. `modeling.act_embed`: t-SNE honours `n_comp` (max 3) with a perplexity capped for short inputs, `random_state` argument, an error for unknown methods, and UMAP keeps its 0.5 layout on umap-learn >= 0.6. GUI: `/api/analysis/rates`, `/api/analysis/embed`. Tests `test_analysis.py`.

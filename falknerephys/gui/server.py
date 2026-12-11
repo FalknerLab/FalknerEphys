@@ -274,6 +274,73 @@ def set_labels(sorting, labels):
     return {"labels": {int(c): merged.get(int(c)) for c in labels}, "counts": label_counts(merged), "curated": True}
 
 
+MAX_RATE_CELLS = 30_000_000  # time bins x units held in memory for one Analysis request (~240 MB)
+MAX_EMBED_POINTS = 4000       # time bins given to UMAP / t-SNE (evenly spaced); keeps a request to ~10-20 s
+
+
+@lru_cache(maxsize=8)
+def _units_cached(sorting, units, mtimes):
+    from falknerephys.analysis import sorting_units
+    return sorting_units(sorting, units)
+
+
+def _rates(sorting, units, bin_ms, smooth_ms, kernel):
+    from falknerephys.analysis import unit_rates
+    p = _sorting(sorting)
+    st, duration = _units_cached(str(p), units, _mtime(p, "spike_times.npy", "spike_clusters.npy", "cluster_group.tsv"))
+    if not st.n_units:
+        raise ValueError(f"No {units} units in this sorting: label some in the Curation tab, or pick all units")
+    bin_s = float(bin_ms) / 1000
+    if bin_s <= 0:
+        raise ValueError("Bin must be > 0 ms")
+    if duration / bin_s * st.n_units > MAX_RATE_CELLS:
+        raise ValueError(f"{st.n_units} units x {duration / bin_s:,.0f} bins is too much at once: use bins of at least "
+                         f"{1000 * duration * st.n_units / MAX_RATE_CELLS:.0f} ms")
+    kernel = None if kernel in ("", "none", None) else kernel
+    return st, duration, unit_rates(st, bin_s=bin_s, smooth_s=float(smooth_ms) / 1000, kernel=kernel, t_end=duration)
+
+
+def _depth_order(st):
+    """Unit order for display: by shank, then depth (highest y, the shallowest, first), then ID."""
+    ids = np.asarray(st.unit_ids)
+    if "depth" not in st.info:
+        return np.arange(len(ids))
+    return np.lexsort((ids, -np.asarray(st.info["depth"], float), np.asarray(st.info["shank"])))
+
+
+def analysis_rates(sorting, units="good", bin_ms=10.0, smooth_ms=100.0, kernel="gaussian", norm="zscore", width=1200):
+    """The Firing rates view: every unit's smoothed rate as a (units x time) heatmap reduced to the
+    screen's width (bin means), each unit's mean rate, and the population mean rate."""
+    from falknerephys.analysis import normalize_rates
+    st, duration, rates = _rates(sorting, units, bin_ms, smooth_ms, kernel)
+    cols = max(50, min(int(width), MAX_WIDTH))
+    shown = rates.resample(cols / duration, t_start=0.0, t_end=duration) if rates.n_samples > cols else rates
+    order = _depth_order(st)
+    heat = normalize_rates(shown.data, None if norm in ("", "none") else norm)[:, order]
+    info = {k: np.asarray(v)[order] for k, v in st.info.items()}
+    return {"units": units, "unit_ids": [int(st.unit_ids[i]) for i in order],
+            "depth": _clean(info["depth"], 0) if "depth" in info else None,
+            "shank": info["shank"].tolist() if "shank" in info else None,
+            "mean_hz": _clean(rates.data.mean(axis=0)[order], 2),
+            "t0": shown.t0, "dt": 1 / shown.fs, "duration_s": duration, "bin_ms": float(bin_ms), "norm": norm,
+            "heat": [_clean(r, 2) for r in heat.T], "pop_hz": _clean(shown.data.mean(axis=1), 2)}
+
+
+def analysis_embed(sorting, units="good", method="pca", n_components=3, bin_ms=100.0, smooth_ms=200.0,
+                   kernel="gaussian", zscore=True):
+    """The Population view: one point per time bin, embedded with PCA, UMAP or t-SNE."""
+    from falknerephys.analysis import embed_rates
+    st, duration, rates = _rates(sorting, units, bin_ms, smooth_ms, kernel)
+    e = embed_rates(rates, method=method, n_components=int(n_components), zscore=bool(zscore),
+                    max_points=MAX_EMBED_POINTS)
+    out = {"method": method, "units": units, "n_units": len(e["unit_ids"]), "n_points": int(len(e["times"])),
+           "n_bins": int(rates.n_samples), "duration_s": duration,
+           "coords": [_clean(c, 4) for c in e["coords"].T], "t": _clean(e["times"], 3), "explained": None}
+    if "explained_variance_ratio" in e:
+        out["explained"] = _clean(e["explained_variance_ratio"], 4)
+    return out
+
+
 class LabelRequest(BaseModel):
     sorting: str
     labels: dict
@@ -337,6 +404,17 @@ def create_app(default_path=None, jobs=None):
     @app.post("/api/curation/labels")
     def curation_labels(req: LabelRequest):
         return set_labels(req.sorting, req.labels)
+
+    @app.get("/api/analysis/rates")
+    def get_analysis_rates(sorting: str, units: str = "good", bin_ms: float = 10.0, smooth_ms: float = 100.0,
+                           kernel: str = "gaussian", norm: str = "zscore", width: int = 1200):
+        return analysis_rates(sorting, units, bin_ms, smooth_ms, kernel, norm, width)
+
+    @app.get("/api/analysis/embed")
+    def get_analysis_embed(sorting: str, units: str = "good", method: str = "pca", n_components: int = 3,
+                           bin_ms: float = 100.0, smooth_ms: float = 200.0, kernel: str = "gaussian",
+                           zscore: bool = True):
+        return analysis_embed(sorting, units, method, n_components, bin_ms, smooth_ms, kernel, zscore)
 
     @app.post("/api/jobs")
     def start_job(req: JobRequest):

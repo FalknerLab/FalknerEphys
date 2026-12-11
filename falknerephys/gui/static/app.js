@@ -27,9 +27,10 @@ function tab(name) {
   history.replaceState(null, "", "#" + name);
   if (name === "sorting") loadSorting();
   else if (name === "curation") loadCuration();
+  else if (name === "analysis") loadAnalysis();
   else drawAll();
 }
-const TABS = ["recording", "sorting", "curation"];
+const TABS = ["recording", "sorting", "curation", "analysis"];
 for (const t of TABS) $("tab-" + t).onclick = () => tab(t);
 
 // ------------------------------------------------------------------ recording
@@ -59,6 +60,7 @@ async function loadRecording(path) {
   if (daqs.length) loadDaq(0);
   if (!$("pane-sorting").hidden) loadSorting();
   if (!$("pane-curation").hidden) loadCuration();
+  if (!$("pane-analysis").hidden) loadAnalysis();
 }
 
 function probeStream() { return st.rec.streams.find(s => s.name === st.probe); }
@@ -518,12 +520,176 @@ function watchBombcell(id) {
   poll(); cur.poll = setInterval(poll, 1000);
 }
 
+// ------------------------------------------------------------------ analysis
+// Families of analyses (buttons on the left); Population has one sub-button per method.
+// Each family keeps its own parameters, since sensible bins differ (10 ms for rates, 100 ms for embeddings).
+const ana = {sorting: "", fam: "rates", method: "pca", req: 0, data: {},  // results by view: "rates", "pca", "umap", "tsne"
+             params: {rates: {bin: 10, kernel: "gaussian", width: 100}, population: {bin: 100, kernel: "gaussian", width: 200}}};
+const METHOD = {pca: "PCA", umap: "UMAP", tsne: "t-SNE"};
+const view = () => ana.fam === "rates" ? "rates" : ana.method;
+
+async function loadAnalysis() {
+  if (!st.rec) { $("an-empty").hidden = false; $("an-empty").textContent = "Load a recording first."; $("an").hidden = true; return; }
+  let rec = st.rec;
+  try { rec = st.rec = await api("/api/recording?" + q({path: st.path})); } catch {}
+  const list = rec.sortings.map(s => s.path);
+  if (!list.length) { $("an-empty").hidden = false; $("an-empty").textContent = "No sorting in this recording yet: run Kilosort4 in the Spike sorting tab."; $("an").hidden = true; return; }
+  $("an-empty").hidden = true; $("an").hidden = false;
+  $("ansel").innerHTML = list.map(p => `<option>${esc(p)}</option>`).join("");
+  $("ansel-l").hidden = list.length < 2;
+  if (!list.includes(ana.sorting)) { ana.sorting = list[0]; ana.data = {}; }
+  $("ansel").value = ana.sorting;
+  showFamily();
+}
+
+function showFamily() {
+  const pop = ana.fam === "population", p = ana.params[ana.fam];
+  for (const b of document.querySelectorAll(".fam")) b.setAttribute("aria-pressed", b.dataset.fam === ana.fam);
+  for (const b of document.querySelectorAll(".meth")) b.setAttribute("aria-pressed", b.dataset.method === ana.method);
+  $("popsub").hidden = !pop;
+  $("an-title").textContent = pop ? `Population · ${METHOD[ana.method]}` : "Firing rates";
+  $("anbin").value = p.bin; $("ankernel").value = p.kernel; $("anwidth").value = p.width;
+  $("annorm-l").hidden = pop; $("anz-l").hidden = !pop; $("ancomp-l").hidden = !pop;
+  $("anview-rates").hidden = pop; $("anview-pop").hidden = !pop;
+  $("anrun").textContent = pop ? `Run ${METHOD[ana.method]}` : "Compute";
+  $("an-note").textContent = pop ? "one point per time bin · color = time in the recording" : "units sorted by shank, then depth (shallow at top)";
+  const d = ana.data[view()];
+  $("anstat").textContent = d && d.stat ? d.stat : "";
+  drawAnalysis();
+}
+
+function readParams() {
+  const p = ana.params[ana.fam];
+  p.bin = +$("anbin").value || p.bin; p.kernel = $("ankernel").value; p.width = +$("anwidth").value || 0;
+  return p;
+}
+
+async function runAnalysis() {
+  const p = readParams(), fam = ana.fam, method = ana.method, key = view(), req = ++ana.req;
+  const base = {sorting: ana.sorting, units: $("anunits").value, bin_ms: p.bin, smooth_ms: p.width, kernel: p.kernel};
+  $("anrun").disabled = true; $("an").classList.add("loading");
+  $("anstat").textContent = fam === "population" && method !== "pca" ? `Running ${METHOD[method]}… (10–30 s; the first run also loads numba)` : "Computing…";
+  const t0 = performance.now();
+  try {
+    const d = fam === "rates"
+      ? await api("/api/analysis/rates?" + q({...base, norm: $("annorm").value, width: Math.max(200, Math.floor($("heat").clientWidth - 60))}))
+      : await api("/api/analysis/embed?" + q({...base, method, n_components: $("ancomp").value, zscore: $("anz").checked}));
+    if (req !== ana.req) return;
+    const secs = ((performance.now() - t0) / 1000).toFixed(1);
+    d.stat = fam === "rates" ? `${d.unit_ids.length} units · ${secs} s`
+      : `${d.n_units} units · ${d.n_points.toLocaleString()} points${d.n_points < d.n_bins ? ` (every ${(d.n_bins / d.n_points).toFixed(1)}th of ${d.n_bins.toLocaleString()} bins)` : ""} · ${secs} s`;
+    ana.data[key] = d;
+    if (key === view()) { $("anstat").textContent = d.stat; drawAnalysis(); }
+  } catch (e) { if (req === ana.req) $("anstat").textContent = e.message; }
+  finally { if (req === ana.req) { $("anrun").disabled = false; $("an").classList.remove("loading"); } }
+}
+
+// colormap for presentation: dark blue -> teal -> yellow (viridis-like stops)
+const RAMP = [[68, 1, 84], [59, 82, 139], [33, 145, 140], [94, 201, 98], [253, 231, 37]];
+function ramp(v) {
+  v = Math.max(0, Math.min(1, v)) * (RAMP.length - 1);
+  const i = Math.min(RAMP.length - 2, Math.floor(v)), f = v - i, a = RAMP[i], b = RAMP[i + 1];
+  return [0, 1, 2].map(k => Math.round(a[k] + (b[k] - a[k]) * f));
+}
+const rgb = c => `rgb(${c[0]},${c[1]},${c[2]})`;
+
+function drawAnalysis() {
+  if ($("pane-analysis").hidden || $("an").hidden) return;
+  if (ana.fam === "rates") { drawHeat(); drawPopRate(); } else drawScatters();
+}
+
+function tickStep(T, n) { return [0.1, 0.2, 0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1800].find(s => T / s <= n) || 3600; }
+const tlabel = (t, step) => step >= 60 ? `${+(t / 60).toFixed(1)} min` : `${+t.toFixed(1)} s`;
+
+function drawHeat() {
+  const fig = $("heat"), c = fig.querySelector("canvas"), r = devicePixelRatio || 1, W = fig.clientWidth, H = fig.clientHeight;
+  c.width = W * r; c.height = H * r;
+  const g = c.getContext("2d"); g.setTransform(r, 0, 0, r, 0, 0);
+  const d = ana.data.rates;
+  g.font = "11px 'Segoe UI',system-ui,sans-serif"; g.fillStyle = color("--mute");
+  if (!d) { g.fillText("Press Compute to bin and smooth every unit's spikes.", 8, 20); return; }
+  const L = 52, B = 20, R = 64, pw = W - L - R, ph = H - B - 4, n = d.heat.length, cols = d.heat[0].length;
+  // color limits: z-score -1..3, fraction 0..1, Hz 0..max
+  const [lo, hi] = d.norm === "zscore" ? [-1, 3] : d.norm === "max" ? [0, 1] : [0, Math.max(1, ...d.heat.map(row => Math.max(...row.map(v => v || 0))))];
+  const img = g.createImageData(cols, n);
+  d.heat.forEach((row, i) => row.forEach((v, j) => {
+    const cc = ramp(((v ?? lo) - lo) / (hi - lo)), o = 4 * (i * cols + j);
+    img.data[o] = cc[0]; img.data[o + 1] = cc[1]; img.data[o + 2] = cc[2]; img.data[o + 3] = 255;
+  }));
+  const off = document.createElement("canvas"); off.width = cols; off.height = n; off.getContext("2d").putImageData(img, 0, 0);
+  g.imageSmoothingEnabled = false; g.drawImage(off, L, 4, pw, ph);
+  // shank boundaries and depth labels
+  const rowH = ph / n;
+  g.strokeStyle = color("--panel"); g.lineWidth = 1.5;
+  let lastLabel = -1e9;
+  for (let i = 0; i < n; i++) {
+    const y = 4 + i * rowH;
+    if (d.shank && i && d.shank[i] !== d.shank[i - 1]) { g.beginPath(); g.moveTo(L, y); g.lineTo(L + pw, y); g.stroke(); }
+    if (d.depth && y - lastLabel > 16) { g.fillText(`${d.shank ? "s" + d.shank[i] + " " : ""}${d.depth[i] ?? ""}`, 2, y + Math.min(rowH, 12)); lastLabel = y; }
+  }
+  const T = d.duration_s, step = tickStep(T, 8);
+  for (let t = 0; t <= T; t += step) g.fillText(tlabel(t, step), L + t / T * pw - 10, H - 4);
+  // color bar
+  const cbx = L + pw + 14;
+  for (let k = 0; k < ph; k++) { g.fillStyle = rgb(ramp(1 - k / ph)); g.fillRect(cbx, 4 + k, 10, 1); }
+  g.fillStyle = color("--mute");
+  const unit = d.norm === "zscore" ? "z" : d.norm === "max" ? "" : " Hz";
+  g.fillText(`${+hi.toFixed(1)}${unit}`, cbx + 13, 12); g.fillText(`${lo}${unit}`, cbx + 13, 4 + ph);
+  g.fillText("µm", 2, H - 4);
+}
+
+function drawPopRate() {
+  const {f, W, H} = svgFig("poprate"), d = ana.data.rates;
+  if (!d) { f.innerHTML = ""; return; }
+  const L = 52, R = 64, B = 18, y = d.pop_hz, hi = Math.max(...y.map(v => v || 0), 0.1), T = d.duration_s;
+  const sx = i => L + (d.t0 + i * d.dt) / T * (W - L - R), sy = v => 6 + (1 - v / hi) * (H - B - 8);
+  const p = y.map((v, i) => `${i ? "L" : "M"}${sx(i).toFixed(1)},${sy(v || 0).toFixed(1)}`).join("");
+  f.innerHTML = `<svg viewBox="0 0 ${W} ${H}"><path d="${p}" stroke="var(--ink)" fill="none" stroke-width="1.2"/>` +
+    `<path d="M${L},${H - B}H${W - R}" stroke="var(--rule)"/><text x="0" y="12">${hi.toFixed(1)} Hz</text><text x="0" y="${H - B}">0</text></svg>`;
+}
+
+function drawScatters() {
+  const el = $("scatters"), d = ana.data[ana.method];
+  if (!d) {
+    el.innerHTML = `<p class="note">Press Run ${METHOD[ana.method]} to embed the population's smoothed rates (one point per time bin).</p>`;
+    $("popnote").textContent = ""; return;
+  }
+  const k = d.coords.length, pairs = k >= 3 ? [[0, 1], [0, 2], [1, 2]] : [[0, 1]];
+  const name = i => `${METHOD[d.method]} ${i + 1}${d.explained ? ` (${(100 * d.explained[i]).toFixed(1)}%)` : ""}`;
+  el.innerHTML = pairs.map(() => `<figure><div class="fig scatter"><canvas></canvas></div></figure>`).join("");
+  const T = d.duration_s;
+  [...el.querySelectorAll(".scatter")].forEach((fig, n) => {
+    const [a, b] = pairs[n], xs = d.coords[a], ys = d.coords[b];
+    const c = fig.querySelector("canvas"), r = devicePixelRatio || 1, W = fig.clientWidth, H = fig.clientHeight;
+    c.width = W * r; c.height = H * r;
+    const g = c.getContext("2d"); g.setTransform(r, 0, 0, r, 0, 0);
+    const L = 8, B = 22, x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const sx = v => L + (v - x0) / ((x1 - x0) || 1) * (W - 2 * L), sy = v => 6 + (1 - (v - y0) / ((y1 - y0) || 1)) * (H - B - 12);
+    g.globalAlpha = 0.6;
+    xs.forEach((x, i) => { g.fillStyle = rgb(ramp(d.t[i] / T)); g.fillRect(sx(x) - 1.5, sy(ys[i]) - 1.5, 3, 3); });
+    g.globalAlpha = 1; g.font = "11px 'Segoe UI',system-ui,sans-serif"; g.fillStyle = color("--mute");
+    g.fillText(`x: ${name(a)} · y: ${name(b)}`, L, H - 6);
+  });
+  $("popnote").innerHTML = `Color: time, <span class="rampkey"></span> 0 → ${tlabel(T, T >= 120 ? 60 : 1)}.` +
+    (d.explained ? ` Variance explained by the first ${k}: ${(100 * d.explained.reduce((s, v) => s + v, 0)).toFixed(1)}%.` : "");
+  const key = $("popnote").querySelector(".rampkey");
+  key.style.background = `linear-gradient(to right, ${RAMP.map(rgb).join(",")})`;
+}
+
+for (const b of document.querySelectorAll(".fam")) b.onclick = () => { readParams(); ana.fam = b.dataset.fam; showFamily(); };
+for (const b of document.querySelectorAll(".meth")) b.onclick = () => { ana.method = b.dataset.method; showFamily(); };
+$("anrun").onclick = runAnalysis;
+$("ansel").onchange = e => { ana.sorting = e.target.value; ana.data = {}; showFamily(); };
+$("anunits").onchange = () => { ana.data = {}; showFamily(); };
+
 // ------------------------------------------------------------------ start
 const ro = new ResizeObserver(() => drawAll());
 ro.observe($("trace")); ro.observe($("daq"));
 const ro2 = new ResizeObserver(() => drawUnitViews());
 ro2.observe($("wave")); ro2.observe($("acg"));
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { drawAll(); drawUnitViews(); });
+const ro3 = new ResizeObserver(() => drawAnalysis());
+ro3.observe($("heat")); ro3.observe($("scatters"));
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { drawAll(); drawUnitViews(); drawAnalysis(); });
 (async () => {
   let start = "";
   try { start = (await api("/api/config")).default_path; } catch {}

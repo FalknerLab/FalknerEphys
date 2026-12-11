@@ -104,3 +104,21 @@ svg text.tiny{font-size:10px}
 @media(max-width:700px){.views{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:900px){.rec{grid-template-columns:minmax(0,1fr)}.rec .card:first-child{order:1}}
 @media(max-width:600px){.scope{grid-template-columns:minmax(0,1fr)}#probe{min-height:200px}#trace{min-height:380px}}
+/* analysis */
+.anlayout{display:grid;grid-template-columns:190px minmax(0,1fr);gap:14px;align-items:start}
+.families{display:flex;flex-direction:column;gap:8px}
+.families h2{margin-bottom:4px}
+.families button{text-align:left}
+.families button[aria-pressed=true]{background:var(--ink);color:var(--panel);border-color:var(--ink)}
+.families .sub{display:flex;flex-direction:column;gap:6px;padding-left:14px;border-left:2px solid var(--rule);margin-left:6px}
+.families .sub button{min-height:32px;font-size:13px}
+.families .sub button[aria-pressed=true]{background:var(--red);border-color:var(--red);color:#fff}
+.anctl{margin:0 0 12px}
+.anctl input[type=number]{width:5.5em;font:14px inherit;font-family:inherit;padding:6px 8px;border:1px solid var(--rule);border-radius:5px;background:var(--panel);color:var(--ink)}
+#an.loading .anmain .fig{opacity:.55}
+#heat{height:min(62vh,560px)}
+#poprate{height:110px}
+.scatters{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.scatter{aspect-ratio:1;min-height:240px}
+.rampkey{display:inline-block;width:80px;height:9px;border-radius:2px;vertical-align:middle}
+@media(max-width:800px){.anlayout{grid-template-columns:minmax(0,1fr)}.families{flex-direction:row;flex-wrap:wrap}.families .sub{flex-direction:row;border-left:0;padding-left:0}}

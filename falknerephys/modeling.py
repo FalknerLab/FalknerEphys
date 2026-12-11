@@ -1,3 +1,4 @@
+import inspect
 import random
 import time
 from copy import deepcopy
@@ -267,17 +268,29 @@ def run_pred_randshuf(u_data, cat_data, k=3, chk_sz=300, rand_state=42, test_rat
     return x, out_mets, met_id
 
 
-def act_embed(spk_data, behavior=None, catergorical=False, method='pca', n_comp='units', do_plots=False, plot_n_comp=3, umap_nn=15, umap_mind=0.1):
+def act_embed(spk_data, behavior=None, catergorical=False, method='pca', n_comp='units', do_plots=False, plot_n_comp=3, umap_nn=15, umap_mind=0.1, random_state=42):
+    """
+    Embed ``spk_data`` ``(time, units)`` with ``method`` 'pca', 'tsne' or 'umap'; returns
+    ``(coords, fitted_model)``. ``n_comp='units'`` means one component per unit (3 for t-SNE,
+    whose Barnes-Hut solver allows at most 3). t-SNE's perplexity is capped for short inputs.
+    """
     # matplotlib.use('Qt5Agg')
+    n_samples = np.shape(spk_data)[0]
     if n_comp == 'units':
-        n_comp = np.shape(spk_data)[1]
-    decomp = None
+        n_comp = 3 if method == 'tsne' else np.shape(spk_data)[1]
     if method == 'pca':
         decomp = PCA(n_components=n_comp)
     elif method == 'tsne':
-        decomp = TSNE(n_components=3)
+        decomp = TSNE(n_components=min(n_comp, 3), perplexity=min(30.0, max(1.0, (n_samples - 1) / 3)),
+                      random_state=random_state)
     elif method == 'umap':
-        decomp = UMAP(n_neighbors=umap_nn, n_components=n_comp, min_dist=umap_mind, random_state=42)
+        kw = dict(n_neighbors=umap_nn, n_components=n_comp, min_dist=umap_mind, random_state=random_state)
+        # umap-learn >= 0.6: keep the 0.5 pipeline the lab's embeddings were made with (silences its warning)
+        if 'compatibility_layout' in inspect.signature(UMAP).parameters:
+            kw['compatibility_layout'] = True
+        decomp = UMAP(**kw)
+    else:
+        raise ValueError(f"Unknown method {method!r}: use 'pca', 'tsne' or 'umap'")
     test = decomp.fit_transform(spk_data)
 
     if do_plots:

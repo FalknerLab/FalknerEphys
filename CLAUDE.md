@@ -24,7 +24,7 @@ conda activate FalknerEphys
   - `falknerephys -gui [recording_folder] [-port 8765]` starts the browser GUI on localhost (needs the `gui` extra; without it, it exits with the install command).
   - With no flags, it prints `resources/version.txt`.
 - Demos: `from falknerephys.demos import wm_import_demo; wm_import_demo.run_demo()` uses bundled data in `demos/wm/`. This is a **legacy** White Matter example. That recording system is no longer used in the lab, so don't treat it as the typical data layout (see below).
-- Tests (pytest) live in `tests/`. They currently cover `timeseries.py`, `rawview.py` and the web GUI's API and jobs, curation (`test_curation.py`: labels, metrics, Bombcell results by cluster ID), the GUI/library split (`test_gui_split.py`), `io.spikes.load_phy` (against a synthetic Phy folder), `unitmatch.py`, and Kilosort4 device selection plus the torch installer and `setup_env.py` (with simulated GPUs and conda). Run with `python -m pytest tests` or a single test with `python -m pytest tests/test_timeseries.py::test_align_mixed_streams_shared_clock`. For untested modules, check changes by running them on synthetic data. `tests/test_real_data.py` runs on the real example clip (below) and skips where it isn't present. `modeling.py` has simulators (`circ_random_walk`, `generate_spikes_from_behavior`, `simulate_decomp`).
+- Tests (pytest) live in `tests/`. They currently cover `timeseries.py`, `rawview.py` and the web GUI's API and jobs, curation (`test_curation.py`: labels, metrics, Bombcell results by cluster ID), the GUI/library split (`test_gui_split.py`), `io.spikes.load_phy` (against a synthetic Phy folder), `unitmatch.py`, `analysis.py` (`test_analysis.py`), and Kilosort4 device selection plus the torch installer and `setup_env.py` (with simulated GPUs and conda). Run with `python -m pytest tests` or a single test with `python -m pytest tests/test_timeseries.py::test_align_mixed_streams_shared_clock`. For untested modules, check changes by running them on synthetic data. `tests/test_real_data.py` runs on the real example clip (below) and skips where it isn't present. `modeling.py` has simulators (`circ_random_walk`, `generate_spikes_from_behavior`, `simulate_decomp`).
 - Run Python from the `FalknerEphys` conda env (activate it, or call `<conda_root>/envs/FalknerEphys/python`). The base env lacks kilosort and other dependencies.
 
 ## Architecture
@@ -57,7 +57,8 @@ The pipeline is a set of flat modules under `falknerephys/`. Each stage hands of
 5. **Modeling** (`modeling.py`)
    - GLMs (`run_rc_glm`, `make_design_matrix`).
    - `run_reg_decoder`: a generic sklearn decoder with KFold / StratifiedKFold / StratifiedGroupKFold CV, parallelized via joblib through `_fit_eval_fold`.
-   - Also: shuffle controls, embeddings (PCA/UMAP/TSNE), Bayesian position decoding, Granger causality, functional connectivity, and mutual information.
+   - Also: shuffle controls, embeddings (PCA/UMAP/TSNE, `act_embed`), Bayesian position decoding, Granger causality, functional connectivity, and mutual information.
+   - `analysis.py`: first-look views behind the GUI's Analysis tab: `sorting_units` (a label set on the probe clock), `unit_rates`, `embed_rates` (wraps `act_embed`).
 6. **Registration** (`register.py`)
    - Builds a tiff stack from light-sheet histology, registers it with brainreg, segments shank tracks, and maps channels to Allen CCF coordinates and regions.
    - Visualization uses brainrender.

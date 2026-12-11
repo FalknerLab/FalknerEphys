@@ -19,7 +19,7 @@
   <button role="tab" id="tab-sorting" aria-selected="false">Spike sorting</button>
   <button role="tab" id="tab-curation" aria-selected="false">Curation</button>
   <button role="tab" disabled title="Not built yet">Unit matching</button>
-  <button role="tab" disabled title="Not built yet">Analysis</button>
+  <button role="tab" id="tab-analysis" aria-selected="false">Analysis</button>
 </nav>
 <p class="msg" id="msg" hidden></p>
 
@@ -99,6 +99,49 @@
           </div>
         </div>
         <div id="bcpanel"></div>
+      </div>
+    </div>
+  </div>
+</section>
+<section class="pane" id="pane-analysis" hidden>
+  <p class="empty" id="an-empty">Load a recording first.</p>
+  <div id="an" hidden>
+    <div class="card curbar">
+      <label id="ansel-l">Sorting <select id="ansel"></select></label>
+      <label>Units <select id="anunits"><option value="good">labeled good</option><option value="good+mua">good + MUA</option><option value="all">all clusters</option></select></label>
+      <span class="note" id="anlabels"></span>
+    </div>
+    <div class="anlayout">
+      <nav class="card families" aria-label="Analyses">
+        <h2>Analyses</h2>
+        <button class="fam" data-fam="rates" aria-pressed="true">Firing rates</button>
+        <button class="fam" data-fam="population" aria-pressed="false">Population</button>
+        <div class="sub" id="popsub" role="group" aria-label="Population method" hidden>
+          <button class="meth" data-method="pca" aria-pressed="true">PCA</button>
+          <button class="meth" data-method="umap" aria-pressed="false">UMAP</button>
+          <button class="meth" data-method="tsne" aria-pressed="false">t-SNE</button>
+        </div>
+      </nav>
+      <div class="card anmain">
+        <header><h2 id="an-title">Firing rates</h2><span class="note" id="an-note"></span></header>
+        <div class="ctl anctl">
+          <label>Bin <input id="anbin" type="number" min="1" step="1" value="10"> ms</label>
+          <label>Smoothing <select id="ankernel"><option value="gaussian">Gaussian</option><option value="boxcar">boxcar</option><option value="none">none</option></select></label>
+          <label id="anwidth-l">Width <input id="anwidth" type="number" min="0" step="10" value="100"> ms</label>
+          <label id="annorm-l">Color <select id="annorm"><option value="zscore">z-score per unit</option><option value="max">fraction of unit's peak</option><option value="none">rate (Hz)</option></select></label>
+          <label id="anz-l" hidden><input type="checkbox" id="anz" checked> z-score units first</label>
+          <label id="ancomp-l" hidden>Components <select id="ancomp"><option>2</option><option selected>3</option></select></label>
+          <button class="go" id="anrun">Compute</button>
+          <span class="status" id="anstat"></span>
+        </div>
+        <div id="anview-rates">
+          <div class="fig" id="heat"><canvas></canvas></div>
+          <figure><figcaption>Population mean rate</figcaption><div class="fig" id="poprate"></div></figure>
+        </div>
+        <div id="anview-pop" hidden>
+          <div class="scatters" id="scatters"></div>
+          <p class="note" id="popnote"></p>
+        </div>
       </div>
     </div>
   </div>
