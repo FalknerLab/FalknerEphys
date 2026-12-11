@@ -137,4 +137,27 @@ svg text.tiny{font-size:10px}
 .slice{height:min(46vh,420px);background:#000;border-radius:4px}
 .slice canvas{image-rendering:pixelated}
 #regview.loading .slice{opacity:.7}
-#sceneframe{width:100%;height:min(75vh,720px);border:1px solid var(--rule);border-radius:6px;background:#fff}
+#sceneframe{width:100%;height:min(75vh,720px);border:1px solid var(--rule);border-radius:6px;background:#1f2327}
+#regtracks h3{font-size:14px;margin:14px 0 6px}
+#regtracks select{font:13px inherit;font-family:inherit}
+#trkprobes input[type=number]{width:7em}
+#trkprobes{max-width:900px;margin-bottom:6px}
+.trkwarn{color:var(--red);font-size:13px;margin:4px 0}
+.trktable{max-width:900px;margin:6px 0 12px}
+.regions{font-size:13px;margin:4px 0 10px}
+.regions b{font-weight:600}
+.slice.clicking canvas{cursor:crosshair}
+.swatch{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.regrow{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:start;margin-bottom:14px}
+.regrow>.regview{margin-bottom:0}
+.regrow .slices{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.regrow .slice{height:min(34vh,320px)}
+.regrow figcaption{font-size:12px}
+.regrow #sceneframe{height:calc(min(34vh,320px) + 40px)}
+@media(max-width:1100px){.regrow{grid-template-columns:minmax(0,1fr)}}
+.segtabs{display:flex;border:1px solid var(--rule);border-radius:6px;overflow:hidden}
+.segtabs button{border:0;border-radius:0;padding:5px 14px;background:var(--panel);color:var(--mute)}
+.segtabs button[aria-selected=true]{background:var(--soft);color:var(--ink);font-weight:600}
+.trklog summary{font-size:13px;color:var(--mute);cursor:pointer;margin:0 0 6px}
+.trkline{font-size:14px;margin:6px 0 2px}
+#trksummary details summary{font-size:13px;color:var(--mute);cursor:pointer}

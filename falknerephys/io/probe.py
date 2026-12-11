@@ -40,6 +40,32 @@ def channel_positions(meta_path):
     return np.asarray(probe.contact_positions, dtype=np.float64)[:, :2], _shank_ids(probe)
 
 
+def probe_layout(meta_path):
+    """
+    The probe's physical layout, for placing it in histology: ``part_number``, ``shank_tips``
+    (n_shanks, 2) µm in the probe plane (x across, y up; the tip of each shank, below its lowest
+    contact), ``contact_xy`` (n, 2) and ``contact_shank`` (n,) in file-column order (as
+    :func:`channel_positions`), and ``thickness_um`` (None if unknown).
+
+    Tips come from probeinterface's ``shank_tips`` annotation; without it, each shank's tip is
+    at its contacts' mean x and the bottom of the probe outline.
+    """
+    probe = read_probe(meta_path)
+    xy = np.asarray(probe.contact_positions, dtype=np.float64)[:, :2]
+    shank = _shank_ids(probe)
+    ann = probe.annotations or {}
+    tips = ann.get("shank_tips")
+    if tips is not None and len(tips) == shank.max() + 1:
+        tips = np.asarray(tips, dtype=np.float64)
+    else:
+        bottom = float(np.asarray(probe.probe_planar_contour)[:, 1].min()) if probe.probe_planar_contour is not None \
+            else float(xy[:, 1].min())
+        tips = np.array([[xy[shank == s, 0].mean(), bottom] for s in range(shank.max() + 1)])
+    thick = ann.get("shank_thickness_um")
+    return {"part_number": ann.get("part_number") or ann.get("model_name") or "", "shank_tips": tips,
+            "contact_xy": xy, "contact_shank": shank, "thickness_um": float(thick) if thick is not None else None}
+
+
 def ks4_probe(meta_path):
     """
     Kilosort4 probe dict (``chanMap``, ``xc``, ``yc``, ``kcoords``, ``n_chan``) for the probe in

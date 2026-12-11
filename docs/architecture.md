@@ -40,19 +40,28 @@ falknerephys/
                          normalize_rates, embed_rates (PCA/UMAP/t-SNE via modeling.act_embed)
   modeling.py     640    [lab] decoders, GLM, embeddings, Bayesian decoder, Granger,
                          functional connectivity, mutual information, simulators
-  register.py     714    [lab] tiff stack, brainreg, shank tracing, channel -> Allen CCF, brainrender views;
+  register.py     581    [lab] tiff stack, brainreg, brainrender views (with saved probe tracks), register_probes (CLI);
                          for the GUI's Register tab: run_registration (optional in-plane downsample_stack first,
                          registration_dir per factor, provenance JSON), registration_info, registration_slice,
                          intensity_range, export_scene_html (k3d page), view_registration (brainrender/napari);
                          heavy imports inside functions
+  probe_tracks.py 1285   [lab] probe/shank segmentation (replaced register's auto/manual_segment_tracks):
+                         ProbeGeometry/ProbeSpec (NP1/NP2 layout from .meta), track_mask, track_points,
+                         fit_probe (comb fit + per-shank tracing + curves; labelled or not), detect_probes
+                         (probe count), segment_probes (automatic: one or more probes, shank order, tips at
+                         signal end or insertion depth), fit_manual (clicked 3D points, or corrections to
+                         an automatic track), channel_locations + region_runs, save/load/update_tracks,
+                         tracks_from_legacy; registration folder: segment_registration, detect_registration,
+                         clicks (add/remove/clear_clicks, plane_point, segment_clicks), slice_overlay,
+                         export_channel_tables (into the probe's Phy folder); plot_tracks; numpy/scipy at import
   plotting.py     326    [lab] matplotlib helpers, fempl_style
   rawview.py     101    [lab] raw-data views for inspection: filter_window (high-pass + CAR of a probe window),
                          minmax_columns (reduce to screen width), envelope (whole-file DAQ min/max)
   gui/                   [lab] web GUI, optional (`gui` extra); the library never imports it (see features/web-gui.md)
     server.py     546    FastAPI JSON API over the library + static page; serve()
     jobs.py       102    JobManager: pipeline steps as subprocesses, log kept per job, cancel
-    tasks.py       59    job process entry point; whitelist of library calls (kilosort, bombcell, brainreg,
-                         scene_html, view_registration)
+    tasks.py       64    job process entry point; whitelist of library calls (kilosort, bombcell, brainreg,
+                         scene_html, segment, view_registration)
     static/              index.html, app.js, style.css (presentation only, no analysis)
   io/
     recording.py  182    [lab] find/check recording files per features/recording-format.md:
@@ -63,8 +72,9 @@ falknerephys/
     spikeglx.py   326    [lab] SpikeGLX reader (numpy only): Stream per .bin/.meta (imec, OneBox, NI-DAQ),
                          channel groups, per-column int16 -> uV/V from .meta (readSGLX rules),
                          memmap, analog() -> TimeSeries, digital words; find_streams
-    probe.py       75    [lab] geometry via pinned probeinterface: read_probe, channel_positions,
-                         ks4_probe, write_probe_json (replaces io/npx.make_probe_from_imro)
+    probe.py      101    [lab] geometry via pinned probeinterface: read_probe, channel_positions,
+                         ks4_probe, write_probe_json (replaces io/npx.make_probe_from_imro),
+                         probe_layout (shank tips, contacts, thickness for probe_tracks)
     sync.py       255    [lab] sync edges for any stream (imec/OneBox SY bit 6, NI per .meta, or explicit
                          line), save/load_sync_edges in the Phy folder, fit_clock / align_stream:
                          pulse matching seeded by firstSample, linear Clock fit, residual warning
@@ -89,7 +99,11 @@ tests/
   test_gui.py            rawview.py, the GUI's JSON API (FastAPI TestClient) and job runner
   test_curation.py       io.spikes labels/metadata, curation.py, bombcell result reading, the Curation tab's API
   test_gui_split.py      GUI/library boundary: no library -> gui imports, public names only, headless imports
-  test_real_data.py      io/, rawview, the GUI API and curation (read-only) on the real example clip (skipped if absent)
+  test_probe_tracks.py   probe_tracks.py on synthetic volumes: NP1, NP2, bends, warp, glow, staggered tips,
+                         insertion depth, shank order, two probes, probe count, manual clicks and
+                         corrections, channel tables, files, legacy reader, the Register tab's track API, CLI
+  test_real_data.py      io/, rawview, the GUI API, curation, registration and probe tracks (read-only)
+                         on the real example clip (skipped if absent)
   sglx_fixtures.py       (helper) small realistic SpikeGLX .bin/.meta writers
 tools/
   vendor_unitmatch.py    rebuilds vendor/unitmatch/ from upstream + patches
@@ -113,9 +127,9 @@ Arrows point from importer to imported. Only `falknerephys` modules are shown.
 
  gui/server.py --> rawview.py --> timeseries.py
                --> io/spikeglx.py, io/recording.py; io/probe.py and kilosort4.py lazily (per endpoint)
- gui/server.py --(lazy, per endpoint)--> curation.py, bombcell.py (results only), io/spikes.py, analysis.py, register.py
+ gui/server.py --(lazy, per endpoint)--> curation.py, bombcell.py (results only), io/spikes.py, analysis.py, register.py, probe_tracks.py
  analysis.py --> timeseries.py; curation.py, io/spikes.py, modeling.py lazily
- gui/tasks.py --(lazy, in the job process)--> kilosort4.py, bombcell.py, register.py
+ gui/tasks.py --(lazy, in the job process)--> kilosort4.py, bombcell.py, register.py, probe_tracks.py
 
  io/whitematter.py ---> io/spikes.py ---------------------------> timeseries.py  <-- modeling.py
    (load_phy)                                                          ^
@@ -126,8 +140,10 @@ Arrows point from importer to imported. Only `falknerephys` modules are shown.
  curation.py --> io/spikes.py, timeseries.py; io/recording.py lazily
  kilosort4.py --(top-level)---------------------------> io/sync.py, io/recording.py, io/spikeglx.py, io/probe.py
  io/sync.py, io/probe.py --> io/spikeglx.py --> io/recording.py, timeseries.py
+ probe_tracks.py --(lazy)-------------------------------> io/probe.py (from_meta), io/recording.py (sorting_for_meta)
+ register.py --(lazy)-----------------------------------> probe_tracks.py (tracks in 3D views, register_probes), io/spikeglx.py
 
- register.py, trials.py, io/recording.py: import nothing from the package
+ trials.py, io/recording.py: import nothing from the package
  timeseries.py:       imports nothing from the package (numpy only)  <- must stay this way
 ```
 
@@ -146,9 +162,10 @@ Structural problems visible in this graph (tracked below):
 | `bombcell.py` | bombcell, matplotlib (inside functions) |
 | `unitmatch.py` | vendored UnitMatch, joblib (top level); torch for DeepUnitMatch |
 | `modeling.py` | scikit-learn, scipy, statsmodels, umap-learn, joblib, matplotlib |
-| `register.py` | brainrender, brainglobe_atlasapi, opencv (`cv2`), tifffile, networkx, scikit-learn, joblib |
+| `register.py` | brainrender, brainglobe_atlasapi, opencv (`cv2`), tifffile, networkx, joblib, napari (all but tifffile inside functions) |
 | `io/spikeglx.py`, `io/sync.py` | numpy; probeinterface's probe table only for old NP2 metadata (inside a function) |
 | `io/probe.py` | probeinterface (inside functions) |
+| `probe_tracks.py` | numpy, scipy (top level); pandas, brainglobe_atlasapi, tifffile, matplotlib (inside functions) |
 | `io/whitematter.py` | nptdms, h5py, PyYAML |
 | `rawview.py` | numpy, scipy.signal |
 | `gui/` | fastapi, uvicorn, pydantic (server; the `gui` extra, absent on a headless install); torch and kilosort only when the Spike sorting tab asks for device/sorting status |
@@ -184,11 +201,16 @@ timeseries: SpikeTrains --bin/firing_rate--> TimeSeries ---- align() ----> commo
         +--> modeling (decoders, GLM, MI, ...)
         +--> plotting
 
-(raw) light-sheet histology tiffs --register.make_tiff_stack--> brainreg --> shank tracks --> channel -> CCF region
+(raw) light-sheet histology tiffs --register.make_tiff_stack--> brainreg --> probe_tracks --> channel -> CCF region
 histology stack in the recording folder (io.recording.find_histology)
    --register.run_registration [downsample_stack x0.5/x0.25 in y,x]--> brainreg
    --> <stack folder>/brainreg[_ds50|_ds25]/ (brainreg's tiffs + brainreg.json + falknerephys_register.json)
    --> registration_slice (2D check), export_scene_html (scene.html), view_registration (desktop)
+   --probe_tracks.segment_registration(brainreg dir, ProbeSpec.from_meta(.ap.meta))-->
+       <brainreg dir>/probe_tracks.json (shank curves, tips, entries, settings)
+   --probe_tracks.add_click (GUI clicks)--> <brainreg dir>/probe_clicks.json --segment_clicks--> probe_tracks.json
+   --probe_tracks.export_channel_tables--> <probe's Phy folder>/channel_locations.tsv
+       (else <brainreg dir>/<probe>_channel_locations.tsv; per channel AP/DV/ML µm, depth along the track, region)
 ```
 
 ### 1.5 CLI surface (`cli.py`)
@@ -197,7 +219,7 @@ histology stack in the recording folder (io.recording.find_histology)
 | --- | --- |
 | `-kilosort [bin chanmap.json] [-gpu]` | `kilosort4.run_ks4` (file dialogs if no args; GPU if usable, else CPU with a warning; `-gpu` fails instead) |
 | `-bombcell ap.bin ap.meta ks_dir` | `bombcell.run_bombcell` |
-| `-brainreg tiff [chanmap.json] [-notrace] [-minsig]` | `register.register_probes` |
+| `-brainreg tiff [probe.ap.meta ...] [-notrace] [-minsig]` | `register.register_probes`: brainreg, automatic probe tracks (probes default to every `.ap.meta` by the stack), channel tables, brainrender |
 | `-unitmatch ks_dir0 ks_dir1` | `unitmatch.prep_raw_unitmatch`, `run_unitmatch` |
 | `-gui [folder] [-port N]` | `gui.serve` (needs the `gui` extra; exits with the install command if missing) |
 | (none) | prints `resources/version.txt` |
@@ -349,3 +371,6 @@ The review also lists unverified findings (in `spikesort`, `io/npx`, `io/whitema
 - 2026-12-10: Curation ("Phy-lite") in the GUI. New `curation.py` (unit metrics, autocorrelogram, amplitude over time, template and raw waveforms). `io/spikes.py` gains Phy's label file I/O (`read_labels`, `write_labels` in Phy's `cluster_id<TAB>group` format, `labels_curated` from the header), `read_cluster_tsv`, `cluster_metadata`, `unwhiten`; `load_phy` now reads `cluster_info.tsv` by column name and, without one, takes unit metadata from the templates (was `None`). `bombcell.py` reads saved results by cluster ID without importing bombcell (`read_results`, `good_units` fixed, `explain_unit`), and `run_on_sorting` finds the raw data and refuses without it. GUI: Curation tab, `/api/curation`, `/api/curation/unit`, `POST /api/curation/labels`, `bombcell` job. Two step-1 bugs fixed. Tests `test_curation.py`; `test_real_data.py` no longer assumes the clip is unsorted.
 - 2026-12-10: Analysis tab (proof of concept) in the GUI. New `analysis.py` (`sorting_units` by label set, `unit_rates`, `normalize_rates`, `embed_rates`), imports `timeseries` and lazily `curation`, `io/spikes`, `modeling`. `modeling.act_embed`: t-SNE honours `n_comp` (max 3) with a perplexity capped for short inputs, `random_state` argument, an error for unknown methods, and UMAP keeps its 0.5 layout on umap-learn >= 0.6. GUI: `/api/analysis/rates`, `/api/analysis/embed`. Tests `test_analysis.py`.
 - 2026-12-11: Register tab in the GUI (brainreg + brainglobe views). `register.py`: heavy imports (brainrender, sklearn, opencv, networkx, matplotlib, joblib) moved inside functions; `register_brain` runs brainreg as an argument list with this interpreter and `check=True` (a failed brainreg used to pass silently); new `run_registration` (optional in-plane `downsample_stack` by 0.5 or 0.25 first, output `brainreg`/`brainreg_ds50`/`brainreg_ds25` via `registration_dir`, `falknerephys_register.json`), `stack_info`, `registration_info`, `registration_slice`, `intensity_range`, `export_scene_html`, `view_registration`. Segmentation untouched. `io/recording.find_histology`. GUI: `/api/register`, `/api/register/slice`, `/api/register/scene`; jobs `brainreg`, `scene_html`, `view_registration`. Tests `test_register.py`; registered `example0`'s stack at x0.25 and x0.5.
+- 2026-12-11: New `probe_tracks.py`, the automatic shank segmentation rewrite (plan: `features/probe-segmentation.md`): a comb of N shanks from the probe's `.meta` (`io/probe.probe_layout`, new), RANSAC start, per-shank tracing from the deep end, curved shanks, tips at the signal's end or an insertion depth, shank order per probe, several probes; `probe_tracks.json` and `channel_locations.tsv` in the brainreg folder. `register.py`'s old segmentation is untouched (not yet removed); manual mode and the GUI come later. Tests `test_probe_tracks.py` and a real-data check on `example0`.
+- 2026-12-11: Probe tracks finished: manual mode (`fit_manual`, clicks saved as 3D points in `probe_clicks.json`), probe counting (`detect_probes`), registration-folder functions for the GUI (`segment_clicks`, `slice_overlay`, `export_channel_tables`, `update_tracks`) and the Register tab's Probe tracks card (`/api/register/tracks|detect|clicks|manual|channels`, job `segment`). Removed `register.auto_segment_tracks`, `manual_segment_tracks`, `show_shank_tracks`; `register_probes` and the CLI `-brainreg` now take `.ap.meta` files and use `probe_tracks`; the 3D views draw saved tracks.
+- 2026-12-11: Register tab layout (2D check | 3D view, Probe tracks below with Automatic/Manual tabs). `register.export_scene_html` writes the k3d snapshot itself (side-on camera, no grid, dark background) and the 3D scene draws channel locations with the tracks.

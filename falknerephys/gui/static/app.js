@@ -790,6 +790,7 @@ function openResult(r) {
   $("scenestat").textContent = r.scene ? "" : "No 3D view built yet for this result.";
   $("regscene").textContent = r.scene ? "Rebuild 3D view" : "Build 3D view";
   if (r.scene) showScene();
+  $("regtracks").hidden = false; loadTracks();
   $("slicestat").textContent = p ? `${factorLabel(p.downsample)} · brainreg voxels ${p.brainreg_voxel_um.map(v => v.toFixed(2)).join(" × ")} µm · ${r.atlas}` : r.atlas;
   for (let a = 0; a < 3; a++) fetchSlice(a);
 }
@@ -833,8 +834,46 @@ function drawSlice(a) {
   const r = devicePixelRatio || 1, W = fig.clientWidth, H = fig.clientHeight;
   c.width = W * r; c.height = H * r;
   const g = c.getContext("2d"); g.setTransform(r, 0, 0, r, 0, 0);
-  const k = Math.min(W / d.cols, H / d.rows), w = d.cols * k, h = d.rows * k;  // voxels are square: keep the aspect
-  g.imageSmoothingEnabled = false; g.drawImage(off, (W - w) / 2, (H - h) / 2, w, h);
+  const [sx, sy, sw, sh] = viewWindow(d);
+  const k = Math.min(W / sw, H / sh), w = sw * k, h = sh * k;  // voxels are square: keep the aspect
+  g.imageSmoothingEnabled = false; g.drawImage(off, sx, sy, sw, sh, (W - w) / 2, (H - h) / 2, w, h);
+  d.view = {ox: (W - w) / 2, oy: (H - h) / 2, k, sx, sy};
+  if (d.overlay) { g.save(); g.beginPath(); g.rect(d.view.ox, d.view.oy, w, h); g.clip(); drawOverlay(g, d); g.restore(); }
+}
+
+// The part of a plane to show (voxels: x, y, width, height): all of it, or around the tracks and points when zoomed.
+function viewWindow(d) {
+  const all = [0, 0, d.cols, d.rows], o = d.overlay;
+  if (!$("regzoom").checked || !o) return all;
+  const rc = [...o.tracks.flatMap(t => t.shanks.flatMap(s => s.rc)), ...o.clicks.map(c => c.rc)];
+  if (!rc.length) return all;
+  const pad = 25, rows = rc.map(p => p[0]), cols = rc.map(p => p[1]);
+  let x0 = Math.min(...cols) - pad, x1 = Math.max(...cols) + pad, y0 = Math.min(...rows) - pad, y1 = Math.max(...rows) + pad;
+  const side = Math.max(x1 - x0, y1 - y0, 60), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;  // square, at least 60 voxels
+  x0 = Math.max(0, Math.round(cx - side / 2)); y0 = Math.max(0, Math.round(cy - side / 2));
+  return [x0, y0, Math.min(d.cols - x0, Math.round(side)), Math.min(d.rows - y0, Math.round(side))];
+}
+
+// Tracks and clicks from the server, already in this plane's (row, col) voxels: draw them.
+const TRACK_COLORS = ["#44AA99", "#88CCEE", "#D0C590", "#CC6677", "#AA4499", "#DDCC77"];
+function drawOverlay(g, d) {
+  const {ox, oy, k, sx, sy} = d.view, X = c => ox + (c - sx + 0.5) * k, Y = r => oy + (r - sy + 0.5) * k;
+  for (const t of d.overlay.tracks) for (const s of t.shanks) {
+    const col = TRACK_COLORS[s.shank % TRACK_COLORS.length];
+    g.strokeStyle = col; g.lineWidth = 2; g.globalAlpha = 0.6; g.beginPath();
+    s.rc.forEach(([r, c], i) => i ? g.lineTo(X(c), Y(r)) : g.moveTo(X(c), Y(r))); g.stroke();
+    g.globalAlpha = 1; g.lineWidth = 4; g.beginPath();
+    s.rc.forEach(([r, c], i) => (s.near[i] && i && s.near[i - 1]) ? g.lineTo(X(c), Y(r)) : g.moveTo(X(c), Y(r))); g.stroke();
+    g.lineWidth = 2; g.globalAlpha = s.tip_near ? 1 : 0.5; g.beginPath(); g.arc(X(s.tip[1]), Y(s.tip[0]), 6, 0, 2 * Math.PI); g.stroke();
+  }
+  for (const c of d.overlay.clicks) {
+    g.strokeStyle = c.shank === null ? "#ffffff" : TRACK_COLORS[c.shank % TRACK_COLORS.length];
+    g.globalAlpha = c.near ? 1 : 0.35; g.lineWidth = 2;
+    const x = X(c.rc[1]), y = Y(c.rc[0]), z = c.tip ? 7 : 5;
+    g.beginPath(); g.moveTo(x - z, y - z); g.lineTo(x + z, y + z); g.moveTo(x - z, y + z); g.lineTo(x + z, y - z); g.stroke();
+    if (c.tip) { g.beginPath(); g.arc(x, y, 9, 0, 2 * Math.PI); g.stroke(); }
+  }
+  g.globalAlpha = 1;
 }
 function drawSlices() { for (let a = 0; a < 3; a++) drawSlice(a); }
 
@@ -844,6 +883,7 @@ $("regres").onchange = e => {
 };
 $("regspace").onchange = () => { reg.idx = [null, null, null]; for (let a = 0; a < 3; a++) fetchSlice(a); };
 $("regbound").onchange = drawSlices;
+$("regzoom").onchange = drawSlices;
 $("regcon").oninput = drawSlices;
 
 // ---- 3D: an exported page in an iframe, or a desktop viewer on the server's machine
@@ -852,8 +892,9 @@ function showScene() {
   f.src = "/api/register/scene?" + q({out_dir: reg.res.out_dir, v: Date.now()});
   f.hidden = false;
 }
-$("regscene").onclick = async () => {
-  const r = reg.res; if (!r) return;
+$("regscene").onclick = () => buildScene();
+async function buildScene() {
+  const r = reg.res; if (!r || $("regscene").disabled) return;
   try {
     const job = await post("scene_html", {out_dir: r.out_dir, min_sig: +$("regsig").value});
     $("regscene").disabled = true;
@@ -861,7 +902,7 @@ $("regscene").onclick = async () => {
     reg.scenePoll = pollJob(job.id, {stat: $("scenestat"), label: "3D export",
       done: j => { $("regscene").disabled = false; if (j.status === "done" && r === reg.res) { r.scene = true; $("regscene").textContent = "Rebuild 3D view"; showScene(); } }});
   } catch (e) { $("scenestat").textContent = e.message; }
-};
+}
 async function openViewer(viewer) {
   const r = reg.res; if (!r) return;
   try {
@@ -872,6 +913,183 @@ async function openViewer(viewer) {
 }
 $("regbr").onclick = () => openViewer("brainrender");
 $("regnap").onclick = () => openViewer("napari");
+
+// ---- probe tracks: automatic (a job), manual (clicks saved on the server), channel tables
+const trk = {info: null, groups: null, poll: null};
+const postJSON = (url, body) => api(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+const um = v => v ? v.map(x => (x / 1000).toFixed(2)).join(" / ") : "–";
+
+async function loadTracks() {
+  const r = reg.res; if (!r) return;
+  let info;
+  try { info = await api("/api/register/tracks?" + q({out_dir: r.out_dir, path: st.path})); } catch (e) { $("trkstat").textContent = e.message; return; }
+  if (r !== reg.res) return;
+  const prev = trk.info && trk.info.out_dir === r.out_dir ? probeSettings() : {};
+  trk.info = {...info, out_dir: r.out_dir};
+  const saved = Object.fromEntries(info.tracks.map(t => [t.name, t]));
+  $("trkprobes").tBodies[0].innerHTML = info.probes.map(p => {
+    const was = prev[p.name] || {}, t = saved[p.name];
+    const order = was.shank_order || (t ? t.shank_order : "PostToAnt");
+    const depth = was.insertion_depth_um ?? (t && t.insertion_depth_um !== null ? t.insertion_depth_um : "");
+    return `<tr data-name="${esc(p.name)}"><td><input type="checkbox" class="tuse" ${was.use === false ? "" : "checked"} aria-label="Use ${esc(p.name)}"></td>
+      <td>${esc(p.name)} <span class="note">${esc(p.part_number)} · ${p.n_shanks} shank${p.n_shanks > 1 ? "s" : ""}</span></td>
+      <td><select class="torder" ${p.n_shanks < 2 ? "disabled" : ""}>${info.shank_orders.map(o => `<option ${o === order ? "selected" : ""}>${o}</option>`).join("")}</select></td>
+      <td><input type="number" class="tdepth" min="0" step="10" placeholder="signal end" value="${esc(depth)}"> µm</td>
+      <td class="grpcol" hidden><select class="tgroup"><option value="">auto</option></select></td></tr>`;
+  }).join("");
+  $("trkprobenote").textContent = info.probes.length ? "" : "No probe (.ap.meta) in this recording: tracks need each probe's geometry.";
+  fillGroups();
+  $("trkcprobe").innerHTML = info.probes.map(p => `<option>${esc(p.name)}</option>`).join("");
+  shankChoices();
+  showTrackSummary(info.tracks);
+  showClickCount();
+  if (info.running_job) watchTracks(info.running_job);
+}
+
+function probeSettings() {
+  const out = {};
+  for (const tr of $("trkprobes").tBodies[0].rows) {
+    const g = tr.querySelector(".tgroup").value;
+    out[tr.dataset.name] = {use: tr.querySelector(".tuse").checked, shank_order: tr.querySelector(".torder").value,
+      insertion_depth_um: tr.querySelector(".tdepth").value, group: g};
+  }
+  return out;
+}
+function chosenProbes(only) {
+  const set = probeSettings();
+  return trk.info.probes.filter(p => only ? p.name === only : set[p.name].use).map(p => {
+    const s = set[p.name], g = s.group !== "" && trk.groups ? trk.groups[+s.group] : null;
+    return {meta: p.meta, name: p.name, shank_order: s.shank_order, insertion_depth_um: s.insertion_depth_um === "" ? null : +s.insertion_depth_um,
+            near_um: g ? g.deepest_um : null};
+  });
+}
+function fillGroups() {
+  for (const sel of document.querySelectorAll("#trkprobes .tgroup")) {
+    const v = sel.value;
+    sel.innerHTML = `<option value="">auto</option>` + (trk.groups || []).map((g, i) => `<option value="${i}">group ${i + 1}</option>`).join("");
+    if (v && trk.groups && +v < trk.groups.length) sel.value = v;
+  }
+  const many = !!(trk.groups && trk.groups.length > 1);  // a group to pick only matters with several
+  for (const el of document.querySelectorAll("#trkprobes .grpcol")) el.hidden = !many;
+}
+function shankChoices() {
+  const p = trk.info && trk.info.probes.find(x => x.name === $("trkcprobe").value);
+  const n = p ? p.n_shanks : 1;
+  $("trkcshank").innerHTML = `<option value="">auto</option>` + Array.from({length: n}, (_, i) => `<option value="${i}">${i}</option>`).join("");
+}
+$("trkcprobe").onchange = shankChoices;
+
+function showClickCount() {
+  const c = trk.info ? trk.info.clicks : [];
+  const per = {}; for (const x of c) per[x.probe] = (per[x.probe] || 0) + 1;
+  $("trkcstat").textContent = c.length ? "Points: " + Object.entries(per).map(([k, v]) => `${k} ${v}`).join(", ") : "No points clicked yet.";
+}
+
+function showTrackSummary(tracks) {
+  if (!tracks.length) { $("trksummary").innerHTML = `<p class="note">No tracks yet: Find tracks, or click points in Manual.</p>`; $("trkchan").hidden = true; return; }
+  $("trkchan").hidden = false;
+  const tipBy = {signal: "tips where the signal ends", clicks: "tips from the points", insertion_depth: "tips at the insertion depth"};
+  $("trksummary").innerHTML = tracks.map(t => {
+    const lens = t.shanks.map(s => s.length_um / 1000);
+    return `<p class="trkline"><b>${esc(t.name)}</b> · ${t.shanks.length} shank${t.shanks.length > 1 ? "s" : ""} · ${esc(tipBy[t.tip_method] || t.tip_method)} · depth ${Math.min(...lens).toFixed(2)}–${Math.max(...lens).toFixed(2)} mm <span class="note">${t.mode === "auto" ? "automatic" : t.mode === "manual" ? "manual" : "automatic, corrected"}</span></p>
+    ${t.warnings.map(w => `<p class="trkwarn">${esc(w)}</p>`).join("")}
+    <details><summary>Per shank</summary><table class="trktable"><thead><tr><th>Shank</th><th class="n">Points</th><th>Tip AP / DV / ML (mm)</th><th>Entry AP / DV / ML (mm)</th><th class="n">Bend (µm)</th></tr></thead>
+    <tbody>${t.shanks.map(s => `<tr><td><span class="swatch" style="background:${TRACK_COLORS[s.shank % TRACK_COLORS.length]}"></span>${s.shank}</td><td class="n">${s.n_points}</td>
+      <td>${um(s.tip)}</td><td>${um(s.entry)}</td><td class="n">${s.max_bend_um === null ? "–" : s.max_bend_um.toFixed(0)}</td></tr>`).join("")}</tbody></table>
+    <p class="note">${esc(t.shank_order)} · shank spacing ×${t.spacing_scale.toFixed(2)} of the probe's</p></details>`;
+  }).join("");
+}
+
+// After new tracks: redraw the slices, the summary, and the 3D page (it shows tracks and channels).
+function refreshSlicesAndTracks() { for (let a = 0; a < 3; a++) fetchSlice(a); loadTracks(); buildScene(); }
+
+// Automatic / Manual tabs inside the Probe tracks card
+function trkTab(name) {
+  for (const t of ["auto", "manual"]) { $("trktab-" + t).setAttribute("aria-selected", t === name); $("trkpane-" + t).hidden = t !== name; }
+  if (name !== "manual" && $("trkclick").checked) { $("trkclick").checked = false; $("trkclick").onchange(); }
+}
+$("trktab-auto").onclick = () => trkTab("auto");
+$("trktab-manual").onclick = () => trkTab("manual");
+
+$("trkdetect").onclick = async () => {
+  const r = reg.res; if (!r) return;
+  $("trkstat").textContent = "Counting probes…";
+  try {
+    const d = await api("/api/register/detect?" + q({out_dir: r.out_dir, min_sig: +$("trksig").value}));
+    trk.groups = d.groups; fillGroups();
+    const n = chosenProbes().length;
+    $("trkstat").textContent = d.groups.length ? `Found ${d.groups.length} probe-like group(s) of tracks${d.groups.length !== n ? ` (${n} probe(s) selected)` : ""}: ` +
+      d.groups.map((g, i) => `group ${i + 1}: ${g.n_points} points, ~${g.n_shanks_est} shank(s), deepest at ${um(g.deepest_um)} mm`).join("; ")
+      : "No tracks above this signal.";
+  } catch (e) { $("trkstat").textContent = e.message; }
+};
+$("trkauto").onclick = async () => {
+  const r = reg.res; if (!r) return;
+  const probes = chosenProbes();
+  if (!probes.length) { $("trkstat").textContent = "Select at least one probe."; return; }
+  try {
+    const job = await post("segment", {out_dir: r.out_dir, probes, min_sig: +$("trksig").value});
+    $("trklog").textContent = ""; watchTracks(job.id);
+  } catch (e) { $("trkstat").textContent = e.message; }
+};
+function watchTracks(id) {
+  clearInterval(trk.poll);
+  $("trkauto").disabled = true;
+  trk.poll = pollJob(id, {log: $("trklog"), stat: $("trkstat"), cancel: $("trkcancel"), label: "Tracks",
+    done: j => { $("trkauto").disabled = false; if (j.status === "done") refreshSlicesAndTracks(); }});
+}
+
+// clicks: the canvas position -> the plane's (row, col); the server turns it into a 3D point
+$("trkclick").onchange = () => {
+  for (let a = 0; a < 3; a++) $("sl" + a).classList.toggle("clicking", $("trkclick").checked);
+  if ($("trkclick").checked && $("regspace").value !== "atlas") { $("regspace").value = "atlas"; $("regspace").onchange(); }
+};
+for (let a = 0; a < 3; a++) $("sl" + a).querySelector("canvas").addEventListener("click", async ev => {
+  const d = reg.slices[a];
+  if (!$("trkclick").checked || !d || !d.view || d.space !== "atlas" || !trk.info) return;
+  const rect = ev.currentTarget.getBoundingClientRect(), {ox, oy, k, sx, sy} = d.view;
+  const col = (ev.clientX - rect.left - ox) / k + sx - 0.5, row = (ev.clientY - rect.top - oy) / k + sy - 0.5;
+  if (row < -0.5 || col < -0.5 || row > d.rows - 0.5 || col > d.cols - 0.5) return;
+  const probe = $("trkcprobe").value; if (!probe) { $("trkcstat").textContent = "No probe to add points for."; return; }
+  const shank = $("trkcshank").value;
+  try {
+    const res = await postJSON("/api/register/clicks", {out_dir: reg.res.out_dir, action: "add", probe, axis: a, index: d.index, row, col,
+      shank: shank === "" ? null : +shank, tip: $("trkctip").checked});
+    trk.info.clicks = res.clicks; showClickCount(); for (let b = 0; b < 3; b++) fetchSlice(b);
+  } catch (e) { $("trkcstat").textContent = e.message; }
+});
+async function clickAction(body) {
+  try {
+    const res = await postJSON("/api/register/clicks", {out_dir: reg.res.out_dir, ...body});
+    trk.info.clicks = res.clicks; showClickCount(); for (let b = 0; b < 3; b++) fetchSlice(b);
+  } catch (e) { $("trkcstat").textContent = e.message; }
+}
+$("trkundo").onclick = () => clickAction({action: "remove", i: -1});
+$("trkclear").onclick = () => clickAction({action: "clear", probe: $("trkcprobe").value});
+$("trkfit").onclick = async () => {
+  const r = reg.res; if (!r || !trk.info) return;
+  const probes = chosenProbes($("trkcprobe").value);
+  $("trkcstat").textContent = "Fitting…";
+  try {
+    await postJSON("/api/register/manual", {out_dir: r.out_dir, probes, refine: $("trkrefine").checked});
+    refreshSlicesAndTracks();
+  } catch (e) { $("trkcstat").textContent = e.message; }
+};
+
+$("trkchan").onclick = async () => {
+  const r = reg.res; if (!r) return;
+  $("trkchanstat").textContent = "Writing channel tables…";
+  try {
+    const d = await postJSON("/api/register/channels", {out_dir: r.out_dir});
+    $("trkchanstat").textContent = d.tables.map(t => `${t.probe}: ${t.n_channels} channels -> ${t.path}`).join(" · ");
+    $("trkregions").innerHTML = d.tables.map(t => {
+      const by = {}; for (const x of t.regions) (by[x.shank] = by[x.shank] || []).push(x);
+      return `<p><b>${esc(t.probe)}</b> <span class="note">regions of the recorded channels, from the tip up</span></p>` +
+        Object.entries(by).map(([k, runs]) => `<p class="regions"><span class="swatch" style="background:${TRACK_COLORS[k % TRACK_COLORS.length]}"></span>shank ${k}: ` +
+          runs.map(x => `<b>${esc(x.region)}</b> ${x.n} ch (${x.depth_from_um.toFixed(0)}–${x.depth_to_um.toFixed(0)} µm)`).join(" · ") + "</p>").join("");
+    }).join("");
+  } catch (e) { $("trkchanstat").textContent = e.message; }
+};
 
 // ------------------------------------------------------------------ start
 const ro = new ResizeObserver(() => drawAll());

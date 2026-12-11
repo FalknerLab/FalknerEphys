@@ -9,6 +9,10 @@ Registration of a recording's histology stack, as the GUI runs it:
 -> brainreg writes its folder (``registration_dir``) -> ``registration_info`` / ``registration_slice``
 read it for 2D checks -> ``export_scene_html`` (3D in a browser) or ``view_registration``
 (brainrender or napari window on this machine).
+
+Probe and shank tracks are found by ``probe_tracks`` (automatic or from clicks); the 3D views
+draw any tracks saved with a registration. ``register_probes`` runs the whole chain for the
+command line.
 """
 import json
 import os
@@ -103,176 +107,6 @@ def register_brain(tiff_stack, out_dir, vox_dims=None, orientation='sal', atlas=
     return reg_tiff
 
 
-def auto_segment_tracks(atlas_reg_tiff, samp_pt_scale=10, shanks_thresh=350, poly_deg=1, shank_ord='PostAnt', vox_sz=25,
-                    save_path=None, npx_chan_file=None, shank_box=25):
-    from scipy.ndimage import binary_dilation
-    from sklearn.cluster import AgglomerativeClustering
-
-    tiff_vol = tiff.imread(atlas_reg_tiff)
-    thresh_tiff = tiff_vol > shanks_thresh
-    topdown = np.sum(thresh_tiff, axis=1)
-    my = np.arange(topdown.shape[0]) @ np.mean(topdown, axis=1) / np.sum(np.mean(topdown, axis=1))
-    mx = np.arange(topdown.shape[1]) @ np.mean(topdown, axis=0) / np.sum(np.mean(topdown, axis=0))
-    thresh_tiff[int(my + shank_box):, :, :] = 0
-    thresh_tiff[:int(my - shank_box), :, :] = 0
-    thresh_tiff[:, :, int(mx + shank_box):] = 0
-    thresh_tiff[:, :, :int(mx - shank_box)] = 0
-    kx, ky, kz = np.where(thresh_tiff)
-    filt_vol = np.zeros_like(tiff_vol)
-    filt_vol[kx, ky, kz] = tiff_vol[kx, ky, kz]
-    norm_vol = filt_vol / np.max(filt_vol)
-    xyz_pts = []
-    for x, y, z in zip(kx, ky, kz):
-        n_pts = int(np.round(norm_vol[x, y, z] * samp_pt_scale))
-        gen_pts = np.tile(np.array([x, y, z]), (n_pts, 1))
-        xyz_pts.append(gen_pts)
-    xyz_pts = np.vstack(xyz_pts)
-
-    clus = AgglomerativeClustering(distance_threshold=2, n_clusters=None, linkage='single').fit_predict(xyz_pts)
-    c_id, counts = np.unique(clus, return_counts=True)
-    shank_clus = c_id[np.argsort(counts)[-4:]]
-
-    shank_tips = []
-    shank_coefs = []
-    tip_xs = []
-    side_view = np.sum(filt_vol, axis=2) > 0
-    side_view = binary_dilation(side_view, iterations=2)
-    for ci, c in enumerate(shank_clus):
-        x, y, z = xyz_pts[clus == c, 0], xyz_pts[clus == c, 1], xyz_pts[clus == c, 2]
-        t = np.linspace(np.max(y)+20, np.min(y), 100) #fit line across DV
-        x_poly = np.polyfit(y, x, poly_deg)
-        z_poly = np.polyfit(y, z, poly_deg)
-        fitx = np.polyval(x_poly, t)
-        in_shank = side_view[fitx.astype(int), t.astype(int)]
-        find_tip = np.where(in_shank)[0][0]
-        shank_tips.append(t[find_tip])
-        shank_coefs.append(np.vstack((x_poly, z_poly)))
-        tip_xs.append(fitx[find_tip])
-
-    shank_tips = np.array(shank_tips)
-    shank_coefs = np.array(shank_coefs)
-    shank_o = np.argsort(tip_xs).astype(int)
-    if shank_ord == 'PostAnt':
-        shank_o = shank_o[::-1]
-
-    shank_tips = shank_tips[shank_o]
-    shank_coefs = shank_coefs[shank_o]
-
-    chan_xyz = np.array([])
-    if npx_chan_file is not None:
-        chan_data = json.load(open(npx_chan_file))
-        chan_num = np.array(chan_data['chanMap'])
-        shank_ids = np.array(chan_data['kcoords']).astype(int)
-        depths = np.array(chan_data['yc'])
-        chan_xyz = []
-        for s in range(4):
-            chan_depths = vox_sz * shank_tips[s] - depths[shank_ids == s]
-            chan_xs = vox_sz * np.polyval(shank_coefs[s, 0, :], chan_depths / vox_sz)
-            chan_zs = vox_sz * np.polyval(shank_coefs[s, 1, :], chan_depths / vox_sz)
-            chan_xyz.append(np.vstack((chan_num[shank_ids == s], chan_xs, chan_depths, chan_zs)).T)
-        chan_xyz = np.vstack(chan_xyz)
-
-    if save_path is not None:
-        save_path = os.path.join(save_path, 'shank_locations.npz')
-        np.savez(save_path, tip_dvs=shank_tips, shank_coefs=shank_coefs, sig_thresh=shanks_thresh,
-                 tiff_path=atlas_reg_tiff, vox_size=vox_sz, chan_ccf=chan_xyz)
-
-    return save_path
-
-
-def manual_segment_tracks(atlas_reg_tiff, num_shanks=4, shank_ord='PostAnt', save_path=None, npx_chan_file=None, shanks_thresh=350, vox_sz=25):
-    import matplotlib.pyplot as plt
-
-    tiff_vol = tiff.imread(atlas_reg_tiff) > shanks_thresh
-    topdown = np.sum(tiff_vol, axis=1)
-    sideview = np.sum(tiff_vol, axis=2)
-    plt.figure()
-    plt.imshow(topdown)
-    ap_ml = plt.ginput(2*num_shanks, timeout=0)
-    plt.figure()
-    plt.imshow(sideview)
-    tip_ap_dv = plt.ginput(2*num_shanks, timeout=0)
-
-    tops_ap = np.array(ap_ml)[:4, 1]
-    ml_top = np.array(ap_ml)[:4, 0]
-    ml_tip = np.array(ap_ml)[4:, 0]
-    tips_ap = np.array(tip_ap_dv)[4:, 1]
-    tips_dv = np.array(tip_ap_dv)[4:, 0]
-    tops_dv = np.array(tip_ap_dv)[:4, 0]
-
-    shank_tips = tips_dv
-    slope_ap = (tips_ap - tops_ap)/(tips_dv - tops_dv)
-    slope_ml = (ml_tip - ml_top)/(tips_dv - tops_dv)
-    y_ints_ap = tips_ap - tips_dv*slope_ap
-    y_ints_ml = ml_tip - tips_dv * slope_ml
-
-    chan_xyz = np.array([])
-    if npx_chan_file is not None:
-        chan_data = json.load(open(npx_chan_file))
-        chan_num = np.array(chan_data['chanMap'])
-        shank_ids = np.array(chan_data['kcoords']).astype(int)
-        depths = np.array(chan_data['yc'])
-        chan_xyz = []
-        for s in range(4):
-            chan_depths = vox_sz * shank_tips[s] - depths[shank_ids == s]
-            # chan_zs = np.repeat(vox_sz * ml[s], len(chan_depths))
-            chan_xs = vox_sz*(slope_ap[s]* chan_depths/vox_sz + y_ints_ap[s])
-            chan_zs = vox_sz * (slope_ml[s] * chan_depths / vox_sz + y_ints_ml[s])
-            chan_xyz.append(np.vstack((chan_num[shank_ids == s], chan_xs, chan_depths, chan_zs)).T)
-        chan_xyz = np.vstack(chan_xyz)
-
-    if save_path is not None:
-        save_path = os.path.join(save_path, 'shank_locations.npz')
-        np.savez(save_path, tip_dvs=shank_tips, shank_coefs=slope_ap, sig_thresh=shanks_thresh,
-                 tiff_path=atlas_reg_tiff, vox_size=vox_sz, chan_ccf=chan_xyz, method='manual')
-
-    return save_path
-
-
-def show_shank_tracks(shank_data_file, return_brain=False, brain=None, tiff_path=None, show_sig=True, show_lines=False,
-                      show_label=True, chan_col='k', show_bounds=False):
-    from brainrender import Scene
-    from brainrender.actors import Line, Points, Volume, Point
-    if brain is None:
-        brain = Scene(atlas_name="allen_mouse_25um", title="Reconstructed Implant Locations")
-
-    file_dict = np.load(shank_data_file)
-    vox_sz = file_dict['vox_size']
-
-    if show_bounds:
-        brain.add(Points(vox_sz*file_dict['shank_volume'], colors='k'))
-
-    cols = ['#44AA99', '#88CCEE', '#D0C590', '#CC6677']
-
-    if show_lines:
-        for dv, poly_cs, col in zip(file_dict['tip_dvs'], file_dict['shank_coefs'], cols):
-            t = np.linspace(dv, 0, 100)
-            fitx = np.polyval(poly_cs[0, :], t)
-            fitz = np.polyval(poly_cs[1, :], t)
-            tip = Point(vox_sz * np.array([fitx[0], t[0], fitz[0]]), color=col)
-            brain.add(tip)
-            brain.add(Line(vox_sz * np.vstack((fitx, t, fitz)).T, color=col))
-
-    if show_sig:
-        if tiff_path is None:
-            tiff_path = str(file_dict['tiff_path'])
-        tiff_vol = tiff.imread(tiff_path)
-        raw_vol = Volume(tiff_vol, 25, min_value=file_dict['sig_thresh'], cmap='gray')
-        raw_vol.mesh.alpha(0.1)
-        brain.add(raw_vol)
-
-    if len(file_dict['chan_ccf']) > 0:
-        chan_pts = Points(file_dict['chan_ccf'][:, 1:], colors=chan_col)
-        brain.add(chan_pts)
-        if show_label:
-            brain.add_label(chan_pts, 'Channel Locations', radius=0, size=128, xoffset=-500, yoffset=500)
-
-    if return_brain:
-        return brain
-    else:
-        brain.render()
-
-
 def show_signal(registered_tiff, return_brain=False, brain=None, vox_sz=25, min_sig=350):
     from brainrender import Scene
     from brainrender.actors import Volume
@@ -290,19 +124,33 @@ def show_signal(registered_tiff, return_brain=False, brain=None, vox_sz=25, min_
         brain.render()
 
 
-def register_probes(tiff_path, probe_json=None, out_path=None, notrace=False, min_sig=350, auto=False):
-    if out_path is None:
-        out_path = os.path.join(os.path.split(tiff_path)[0], 'brainreg')
-
-    registered_tiff = register_brain(tiff_path, out_path)
-    if notrace:
-        show_signal(registered_tiff, min_sig=min_sig)
-    else:
-        if auto:
-            shank_data_file = auto_segment_tracks(registered_tiff, save_path=out_path, npx_chan_file=probe_json, shanks_thresh=min_sig)
-        else:
-            shank_data_file = manual_segment_tracks(registered_tiff, save_path=out_path, npx_chan_file=probe_json, shanks_thresh=min_sig)
-        show_shank_tracks(shank_data_file)
+def register_probes(tiff_path, meta_paths=None, notrace=False, min_sig=350, view=True, **seg_kw):
+    """
+    The command line's ``-brainreg``: register a histology stack (``run_registration``, skipped
+    if already done), find each probe's shank tracks automatically (``probe_tracks``; probes
+    from ``meta_paths``, default every ``.ap.meta`` in the stack's recording folder), write their
+    channel tables, and show the result in brainrender. ``notrace``: register and show only.
+    Returns the registration folder.
+    """
+    from falknerephys import probe_tracks
+    out_dir = run_registration(tiff_path)
+    if not notrace:
+        metas = list(meta_paths or [])
+        if not metas:
+            from falknerephys.io.spikeglx import find_streams
+            metas = [s.meta_path for s in find_streams(Path(tiff_path).parent).values()
+                     if s.kind == 'imec' and s.band == 'ap']
+        bad = [m for m in metas if not str(m).endswith('.ap.meta')]
+        if bad:
+            raise ValueError(f"Give each probe's .ap.meta (channel maps are no longer used): {bad}")
+        if not metas:
+            raise FileNotFoundError(f"No .ap.meta near {tiff_path}: pass each probe's .ap.meta")
+        probe_tracks.segment_registration(out_dir, metas, min_sig=min_sig, **seg_kw)
+        for t in probe_tracks.export_channel_tables(out_dir):
+            print(f"{t['probe']}: {t['n_channels']} channels -> {t['path']}", flush=True)
+    if view:
+        view_registration(out_dir, 'brainrender', min_sig=min_sig)
+    return out_dir
 
 
 def add_regions(region_list, brain=None, colors=None, alpha=0.25):
@@ -665,7 +513,7 @@ def registration_slice(out_dir, space='atlas', axis=0, index=None):
 
 
 def _registered_scene(out_dir, step=1, min_sig=350, alpha=0.1, offscreen=False):
-    """A brainrender Scene with the atlas and the registered signal (as ``show_signal`` draws it)."""
+    """A brainrender Scene with the atlas, the registered signal (as ``show_signal`` draws it) and any saved probe tracks and channels."""
     from brainrender import Scene, settings
     reg = Path(out_dir) / SPACE_FILES['atlas']
     if not reg.is_file():
@@ -679,19 +527,86 @@ def _registered_scene(out_dir, step=1, min_sig=350, alpha=0.1, offscreen=False):
     raw_vol = Volume(vol, _atlas(atlas).resolution[0] * step, min_value=min_sig, cmap='gray')
     raw_vol.mesh.alpha(alpha)
     brain.add(raw_vol)
+    _add_tracks(brain, out_dir)
     return brain
+
+
+TRACK_COLORS = ['#44AA99', '#88CCEE', '#D0C590', '#CC6677', '#AA4499', '#DDCC77']
+
+
+def _add_tracks(brain, out_dir, channels=True):
+    """
+    The probe tracks saved with a registration (``probe_tracks.json``): a line and a tip point per
+    shank and, when the probe's ``.ap.meta`` is at hand, each recorded channel as a small sphere.
+    """
+    from falknerephys import probe_tracks
+    if not (Path(out_dir) / probe_tracks.TRACKS_FILE).is_file():
+        return
+    from brainrender.actors import Line, Point, Points
+    for t in probe_tracks.load_tracks(out_dir):
+        for s in t.shanks:
+            col = TRACK_COLORS[s.shank % len(TRACK_COLORS)]
+            brain.add(Line(np.vstack([s.points, s.tip[None]]), color=col, linewidth=3, name=f'{t.name} shank {s.shank}'))
+            brain.add(Point(s.tip, color=col, radius=40, name=f'{t.name} shank {s.shank} tip'))
+        if channels and t.meta_path and Path(t.meta_path).is_file():
+            df = probe_tracks.channel_locations(t, probe_tracks.ProbeGeometry.from_meta(t.meta_path))
+            for k, g in df.groupby('shank'):
+                brain.add(Points(g[['ap_um', 'dv_um', 'ml_um']].to_numpy(), name=f'{t.name} shank {k} channels',
+                                 colors=TRACK_COLORS[int(k) % len(TRACK_COLORS)], radius=18, res=6))
+            print(f'{t.name}: {len(df)} channels drawn', flush=True)
+
+
+SCENE_BACKGROUND = '#1f2327'  # the GUI's dark panel color, so the page sits in its card
+SCENE_LABELS = '#d0d4d8'
+
+
+def _side_camera(bounds, elevation=0.25, margin=1.5, fov_deg=30.0, aspect=2.2):
+    """
+    A k3d camera (position, target, up) looking at the scene from the side, along ML, dorsal up, a
+    little from above, framing DV in the height and AP in the width of a view ``aspect`` times as
+    wide as it is tall (the GUI's 3D card). k3d's field of view is vertical.
+    """
+    b = np.asarray(bounds, dtype=np.float64).reshape(3, 2)  # brainrender world: x = AP, y = DV (down), z = ML
+    centre = b.mean(axis=1)
+    ext = b[:, 1] - b[:, 0]
+    half = 0.5 * float(max(ext[1], ext[0] / aspect))
+    dist = margin * half / np.tan(np.radians(fov_deg / 2))
+    view = np.array([0.0, -elevation, -1.0])
+    pos = centre + dist * view / np.linalg.norm(view)
+    return [*pos.tolist(), *centre.tolist(), 0.0, -1.0, 0.0]
 
 
 def export_scene_html(out_dir, html_path=None, min_sig=350, step=2, alpha=0.3):
     """
-    Save the registered signal in the atlas as a self-contained 3D page (brainrender's k3d
-    export: no network needed to view it). ``step`` keeps every ``step``-th voxel, to keep the
-    file small. Returns the page's path (default ``<out_dir>/scene.html``).
+    Save the registered signal in the atlas, with any saved probe tracks and their channels, as a
+    self-contained 3D page (a k3d snapshot, as brainrender's export makes: no network needed to
+    view it), opening side-on (along ML, dorsal up) without a grid, on the GUI's dark panel color.
+    ``step`` keeps every ``step``-th voxel, to keep the file small. Returns the page's path
+    (default ``<out_dir>/scene.html``).
     """
+    import vedo
     html_path = Path(html_path) if html_path else Path(out_dir) / SCENE_FILE
     brain = _registered_scene(out_dir, step=int(step), min_sig=float(min_sig), alpha=float(alpha), offscreen=True)
     print(f'Exporting the scene to {html_path}...', flush=True)
-    return brain.export(str(html_path))
+    brain.render(interactive=False)  # applies brainrender's transforms to the actors
+    backend, grid = vedo.settings.default_backend, vedo.settings.k3d_grid_visible
+    vedo.settings.default_backend, vedo.settings.k3d_grid_visible = 'k3d', False
+    try:
+        plt = vedo.Plotter(bg=SCENE_BACKGROUND)
+        plt.add(brain.clean_renderables).render()
+        bs = np.array([r.bounds() for r in brain.clean_renderables if hasattr(r, 'bounds')]).reshape(-1, 6)
+        bounds = np.c_[bs[:, 0::2].min(0), bs[:, 1::2].max(0)].ravel()  # xmin, xmax, ymin, ymax, zmin, zmax
+        plot = plt.show(interactive=False)  # the k3d plot
+        hexint = lambda c: int(c.lstrip('#'), 16)
+        plot.background_color = hexint(SCENE_BACKGROUND)
+        plot.label_color = hexint(SCENE_LABELS)
+        plot.grid_visible = False
+        plot.camera_auto_fit = False
+        plot.camera = _side_camera(bounds)
+        html_path.write_text(plot.get_snapshot(), encoding='utf-8')
+    finally:
+        vedo.settings.default_backend, vedo.settings.k3d_grid_visible = backend, grid
+    return str(html_path)
 
 
 def view_registration(out_dir, viewer='brainrender', min_sig=350):

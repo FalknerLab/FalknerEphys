@@ -120,31 +120,70 @@
       <div class="row"><button class="go" id="regrun">Run brainreg</button><button id="regcancel" hidden>Cancel</button><span class="status" id="regstat"></span></div>
       <pre id="reglog" hidden></pre>
     </div>
+    <div class="regrow">
     <div class="card regview" id="regview" hidden>
       <header><h2>Check the registration</h2><label class="note">Result <select id="regres"></select></label></header>
       <div class="ctl regctl">
-        <label>Show <select id="regspace"><option value="atlas">sample warped into the atlas</option><option value="sample">atlas warped onto the sample</option></select></label>
-        <label><input type="checkbox" id="regbound" checked> region outlines</label>
+        <label>Show <select id="regspace"><option value="atlas">sample in the atlas</option><option value="sample">atlas on the sample</option></select></label>
+        <label><input type="checkbox" id="regbound" checked> outlines</label>
+        <label title="Show only the part of each plane around the probe tracks and clicked points"><input type="checkbox" id="regzoom" checked> zoom to tracks</label>
         <label>Brightness <input type="range" id="regcon" min="25" max="400" value="100"></label>
-        <span class="status" id="slicestat"></span>
       </div>
       <div class="slices" id="slices">
         <figure><figcaption id="slcap0"></figcaption><div class="fig slice" id="sl0"><canvas></canvas></div><input type="range" id="slr0" min="0" value="0" aria-label="Plane"></figure>
         <figure><figcaption id="slcap1"></figcaption><div class="fig slice" id="sl1"><canvas></canvas></div><input type="range" id="slr1" min="0" value="0" aria-label="Plane"></figure>
         <figure><figcaption id="slcap2"></figcaption><div class="fig slice" id="sl2"><canvas></canvas></div><input type="range" id="slr2" min="0" value="0" aria-label="Plane"></figure>
       </div>
-      <p class="note">Gray: the histology. Red: atlas region outlines. In atlas space the outlines come from the atlas itself; in sample space they are brainreg's <code>boundaries.tiff</code>.</p>
+      <p class="note"><span id="slicestat"></span> · red: atlas outlines · colored: probe tracks (bright where they cross the plane), tips as rings, clicked points as crosses</p>
     </div>
     <div class="card regview" id="reg3d" hidden>
-      <header><h2>3D view</h2><span class="note">signal above the threshold, in the atlas</span></header>
+      <header><h2>3D view</h2><span class="note">signal, probe tracks and channels in the atlas</span></header>
       <div class="ctl regctl">
         <label>Min signal <input id="regsig" type="number" value="350" step="10"></label>
         <button id="regscene">Build 3D view</button>
-        <button id="regbr" title="A brainrender window on this machine">Open in brainrender</button>
-        <button id="regnap" title="napari on this machine, with brainreg's layers">Open in napari</button>
-        <span class="status" id="scenestat"></span>
+        <button id="regbr" title="A brainrender window on this machine">brainrender</button>
+        <button id="regnap" title="napari on this machine, with brainreg's layers">napari</button>
       </div>
+      <p class="status" id="scenestat"></p>
       <iframe id="sceneframe" title="3D view of the registration" hidden></iframe>
+    </div>
+    </div>
+    <div class="card regview" id="regtracks" hidden>
+      <header><h2>Probe tracks</h2>
+        <div class="segtabs" role="tablist" aria-label="Segmentation mode">
+          <button role="tab" id="trktab-auto" aria-selected="true">Automatic</button><button role="tab" id="trktab-manual" aria-selected="false">Manual</button>
+        </div></header>
+      <table id="trkprobes"><thead><tr><th>Use</th><th>Probe</th><th>Shank order</th><th title="From the brain surface along the track; blank puts each tip where its signal ends">Insertion depth</th><th class="grpcol" hidden title="Which group of tracks (from Count probes) is this probe">Track group</th></tr></thead><tbody></tbody></table>
+      <p class="note" id="trkprobenote"></p>
+      <div id="trkpane-auto">
+        <div class="ctl regctl">
+          <label>Min signal <input id="trksig" type="number" value="350" step="10"></label>
+          <button id="trkdetect" title="Count the probe-like groups of tracks in the image">Count probes</button>
+          <button class="go" id="trkauto">Find tracks</button>
+          <button id="trkcancel" hidden>Cancel</button>
+          <span class="status" id="trkstat"></span>
+        </div>
+        <details class="trklog"><summary>Log</summary><pre id="trklog"></pre></details>
+      </div>
+      <div id="trkpane-manual" hidden>
+        <div class="ctl regctl">
+          <label><input type="checkbox" id="trkclick"> click the slices to add points</label>
+          <label>Probe <select id="trkcprobe"></select></label>
+          <label>Shank <select id="trkcshank"></select></label>
+          <label><input type="checkbox" id="trkctip"> tip</label>
+          <button id="trkundo">Undo</button>
+          <button id="trkclear">Clear</button>
+        </div>
+        <div class="ctl regctl">
+          <label title="Off: fit the points alone"><input type="checkbox" id="trkrefine"> correct the automatic track</label>
+          <button class="go" id="trkfit">Fit points</button>
+          <span class="status" id="trkcstat"></span>
+        </div>
+        <p class="note">Each click is a 3D point (the plane plus the position in it). Click along each shank and at its tip; "auto" shank goes to the nearest shank.</p>
+      </div>
+      <div id="trksummary"></div>
+      <div class="ctl regctl"><button id="trkchan">Save channel tables</button><span class="status" id="trkchanstat"></span></div>
+      <div id="trkregions"></div>
     </div>
   </div>
 </section>

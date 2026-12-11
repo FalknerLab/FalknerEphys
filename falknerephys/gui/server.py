@@ -389,9 +389,85 @@ def register_slice(out_dir, space="atlas", axis=0, index=None, lo=None, hi=None)
     hi = vhi if hi is None else float(hi)
     img = np.clip((d["image"].astype(np.float32) - lo) / ((hi - lo) or 1) * 255, 0, 255).astype(np.uint8)
     b64 = lambda a: base64.b64encode(np.ascontiguousarray(a).tobytes()).decode("ascii")
-    return {"space": space, "axis": d["axis"], "index": d["index"], "n": d["n"], "rows": int(img.shape[0]),
-            "cols": int(img.shape[1]), "lo": lo, "hi": hi, "range": [vlo, vhi],
-            "image": b64(img), "boundaries": b64(d["boundaries"].astype(np.uint8))}
+    out = {"space": space, "axis": d["axis"], "index": d["index"], "n": d["n"], "rows": int(img.shape[0]),
+           "cols": int(img.shape[1]), "lo": lo, "hi": hi, "range": [vlo, vhi],
+           "image": b64(img), "boundaries": b64(d["boundaries"].astype(np.uint8))}
+    if space == "atlas":  # tracks and clicks live in atlas space
+        from falknerephys.probe_tracks import slice_overlay
+        out["overlay"] = slice_overlay(p, d["axis"], d["index"])
+    return out
+
+
+def _recording_probes(path):
+    """The recording's probes (imec AP streams): name, .ap.meta, part number, shank count."""
+    from falknerephys.probe_tracks import ProbeGeometry, probe_name
+    out = []
+    for s in _streams(path).values():
+        if s.kind == "imec" and s.band == "ap":
+            g = ProbeGeometry.from_meta(s.meta_path)
+            out.append({"name": probe_name(s.meta_path), "meta": str(s.meta_path), "part_number": g.part_number,
+                        "n_shanks": g.n_shanks})
+    return sorted(out, key=lambda p: p["name"])
+
+
+def _track_summary(t):
+    r = lambda v: None if v is None else _round(np.asarray(v), 1)
+    return {"name": t.name, "mode": t.settings.get("mode", "auto"), "tip_method": t.tip_method,
+            "shank_order": t.shank_order, "spacing_scale": round(float(t.spacing_scale), 3),
+            "insertion_depth_um": t.insertion_depth_um, "warnings": list(t.warnings), "meta": t.meta_path,
+            "shanks": [{"shank": s.shank, "n_points": s.n_points, "tip": r(s.tip), "entry": r(s.entry),
+                        "signal_tip": r(s.signal_tip), "length_um": round(float(np.linalg.norm(np.diff(
+                            np.vstack([s.points, s.tip[None]]), axis=0), axis=1).sum()), 1),
+                        "rms_um": None if s.rms_um is None else round(float(s.rms_um), 1),
+                        "max_bend_um": None if s.max_bend_um is None else round(float(s.max_bend_um), 1)}
+                       for s in t.shanks]}
+
+
+def register_tracks(out_dir, path=None, jobs=None):
+    """The Register tab's probe-track panel: the recording's probes, the tracks and clicks saved
+    with this registration, and a running segmentation job."""
+    from falknerephys import probe_tracks as pt
+    _registration(out_dir)
+    p = Path(out_dir).expanduser()
+    tracks = pt.load_tracks(p) if (p / pt.TRACKS_FILE).is_file() else []
+    running = next((j.id for j in (jobs.running("segment", out_dir=str(out_dir)) if jobs else [])), None)
+    return {"probes": _recording_probes(path) if path else [], "tracks": [_track_summary(t) for t in tracks],
+            "clicks": pt.load_clicks(p), "shank_orders": list(pt.SHANK_ORDERS), "running_job": running}
+
+
+def register_clicks(out_dir, action, probe=None, axis=None, index=None, row=None, col=None, shank=None, tip=False,
+                    i=-1):
+    """Add (a pixel of an atlas-space plane, as a 3D point), remove or clear manual clicks."""
+    from falknerephys import probe_tracks as pt
+    _registration(out_dir)
+    p = Path(out_dir).expanduser()
+    if action == "add":
+        _, vox = pt.registration_atlas(p)
+        return {"clicks": pt.add_click(p, probe, pt.plane_point(axis, index, row, col, vox), shank, tip)}
+    if action == "remove":
+        return {"clicks": pt.remove_click(p, i)}
+    if action == "clear":
+        return {"clicks": pt.clear_clicks(p, probe)}
+    raise ValueError(f"action must be add, remove or clear, not {action!r}")
+
+
+def register_manual(out_dir, probes, refine=False, tip="clicks"):
+    from falknerephys import probe_tracks as pt
+    _registration(out_dir)
+    tracks = pt.segment_clicks(Path(out_dir).expanduser(), probes, refine=bool(refine), tip=tip)
+    return {"tracks": [_track_summary(t) for t in tracks]}
+
+
+def register_channels(out_dir):
+    from falknerephys import probe_tracks as pt
+    _registration(out_dir)
+    return {"tables": pt.export_channel_tables(Path(out_dir).expanduser())}
+
+
+def register_detect(out_dir, min_sig=350.0):
+    from falknerephys import probe_tracks as pt
+    _registration(out_dir)
+    return {"groups": pt.detect_registration(Path(out_dir).expanduser(), float(min_sig))}
 
 
 class LabelRequest(BaseModel):
@@ -402,6 +478,30 @@ class LabelRequest(BaseModel):
 class JobRequest(BaseModel):
     task: str
     kwargs: dict = {}
+
+
+class ClickRequest(BaseModel):
+    out_dir: str
+    action: str
+    probe: str = None
+    axis: int = None
+    index: float = None
+    row: float = None
+    col: float = None
+    shank: int = None
+    tip: bool = False
+    i: int = -1
+
+
+class ManualRequest(BaseModel):
+    out_dir: str
+    probes: list
+    refine: bool = False
+    tip: str = "clicks"
+
+
+class OutDirRequest(BaseModel):
+    out_dir: str
 
 
 def create_app(default_path=None, jobs=None):
@@ -487,6 +587,26 @@ def create_app(default_path=None, jobs=None):
             raise FileNotFoundError(f"No 3D scene exported in {out_dir} yet")
         return FileResponse(page, media_type="text/html")
 
+    @app.get("/api/register/tracks")
+    def get_register_tracks(out_dir: str, path: str = None):
+        return register_tracks(out_dir, path, jobs)
+
+    @app.get("/api/register/detect")
+    def get_register_detect(out_dir: str, min_sig: float = 350.0):
+        return register_detect(out_dir, min_sig)
+
+    @app.post("/api/register/clicks")
+    def post_register_clicks(req: ClickRequest):
+        return register_clicks(**req.model_dump())
+
+    @app.post("/api/register/manual")
+    def post_register_manual(req: ManualRequest):
+        return register_manual(req.out_dir, req.probes, req.refine, req.tip)
+
+    @app.post("/api/register/channels")
+    def post_register_channels(req: OutDirRequest):
+        return register_channels(req.out_dir)
+
     @app.post("/api/jobs")
     def start_job(req: JobRequest):
         if req.task not in TASKS or req.task.startswith("_"):
@@ -505,6 +625,10 @@ def create_app(default_path=None, jobs=None):
             busy = jobs.running("brainreg", tiff_path=req.kwargs.get("tiff_path"), downsample=req.kwargs["downsample"])
             if busy:
                 raise HTTPException(409, f"Already registering this stack at this resolution (job {busy[0].id})")
+        if req.task == "segment":
+            busy = jobs.running("segment", out_dir=req.kwargs.get("out_dir"))
+            if busy:
+                raise HTTPException(409, f"Already finding tracks in this registration (job {busy[0].id})")
         if req.task == "scene_html":
             busy = jobs.running("scene_html", out_dir=req.kwargs.get("out_dir"))
             if busy:

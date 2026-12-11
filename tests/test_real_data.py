@@ -162,3 +162,41 @@ def test_histology_registration_of_the_example():
     for space in ("atlas", "sample"):
         s = register.registration_slice(r["out_dir"], space, axis=0)
         assert s["image"].any() and s["boundaries"].mean() > 0.01  # tissue, and region outlines across it
+
+
+def test_probe_tracks_of_the_example():
+    """Automatic shank segmentation of the example's registration (NP2013, 4 shanks), against
+    what the stack shows: tracks tilted ~0.27 AP per DV, tips at DV voxels ~242-255, shank 0
+    most posterior; and the old manual shank_locations.npz lines within ~150 µm. Read-only."""
+    from falknerephys import probe_tracks as pt
+    reg = ROOT / "brainreg"
+    if not (reg / "boundaries.tiff").is_file():
+        pytest.skip("example stack not registered at full resolution")
+    before = {p.name: p.stat().st_mtime for p in reg.iterdir()}
+    meta = next((ROOT / "DAE012_Day24_test_g0_imec0").glob("*.ap.meta"))
+    spec = pt.ProbeSpec.from_meta(meta)
+    assert np.allclose(spec.geometry.shank_tips, [[8, -217], [258, -217], [508, -217], [758, -217]])
+    assert len(spec.geometry.contact_xy) == 384 and spec.geometry.thickness_um == 24
+    tr = pt.segment_registration(reg, spec, save=False)[0]
+    assert len(tr.shanks) == 4 and not tr.warnings
+    assert 0.2 < tr.direction[0] / tr.direction[1] < 0.33
+    tips_dv = tr.tips[:, 1] / 25
+    assert np.all((tips_dv > 240) & (tips_dv < 258)), tips_dv
+    assert np.all(np.diff(tr.tips[:, 0]) < 0)               # PostToAnt
+    assert all(s.n_points > 100 for s in tr.shanks)
+    df = pt.channel_locations(tr, atlas="allen_mouse_25um")
+    assert len(df) == 384 and (df["region"] != "outside").all()
+    if (reg / "shank_locations.npz").is_file():
+        legacy = pt.tracks_from_legacy(reg / "shank_locations.npz")
+        for a, b in zip(tr.shanks, legacy.shanks):
+            assert np.median(np.min(np.linalg.norm(b.points[:, None] - a.points[None], axis=2), axis=1)) < 150
+    # one probe, four tracks, before segmenting
+    groups = pt.detect_registration(reg)
+    assert len(groups) == 1 and groups[0]["n_shanks_est"] == 4
+    # manual: a click near the top and at the tip of each shank gives the same tracks
+    clicks = np.array([p for s in tr.shanks for p in (s.points[len(s.points) // 5], s.tip)])
+    man = pt.fit_manual(clicks, spec, brain_mask=pt.brain_mask())
+    for a, b in zip(man.shanks, tr.shanks):
+        assert np.linalg.norm(a.tip - b.tip) < 30
+        assert np.median(np.min(np.linalg.norm(a.points[:, None] - b.points[None], axis=2), axis=1)) < 120
+    assert {p.name: p.stat().st_mtime for p in reg.iterdir()} == before

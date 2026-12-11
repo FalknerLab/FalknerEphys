@@ -11,14 +11,15 @@ def main():
     None
     """
     flags = ['-brainreg', '-kilosort', '-bombcell', '-notrace', '-minsig', '-unitmatch']
-    defaults = [None, None, None, None, 250, None]
-    mv_list = [('tiffpath', 'probepath'), ('binarypath', 'probepath'), ('binarypath', 'metapath', 'kilosortpath'), ('bool',), ('minsignal',), ('umpath0', 'umpath1')]
+    defaults = [None, None, None, None, 350, None]
+    mv_list = [('tiffpath', 'ap_meta'), ('binarypath', 'probepath'), ('binarypath', 'metapath', 'kilosortpath'), ('bool',), ('minsignal',), ('umpath0', 'umpath1')]
     star_args = ['-kilosort', '-brainreg', '-unitmatch']
-    desc_list = ['Run Brainreg and register probe to Allen CCF',
+    desc_list = ['Register a histology stack with brainreg, find the probes\' shank tracks and write channel tables '
+                 '(probes: each .ap.meta given, default all in the stack\'s folder)',
                  'Run Kilosort on raw data with default settings',
                  'Run Bombcell on Kilosort output data, with default settings',
                  'Flag to visualize brainreg without shank segmentation',
-                 'Minimum fluorescence value to render in brainrender',
+                 'Minimum signal for probe tracks and the 3D view (default 350)',
                  'Run unitmatch on kilosort output folders']
     parser = argparse.ArgumentParser(prog='FalknerEphys',
                                      description='Falkner Lab codebase to process ephys data',
@@ -57,13 +58,11 @@ def main():
 
     if args['brainreg'] is not None:
         from falknerephys.register import register_probes
-        json_file = None
-        if len(args['brainreg']) == 2:
-            json_file = args['brainreg'][1]
-        if args['notrace'] is not None:
-            register_probes(args['brainreg'][0], json_file, notrace=args['notrace'], min_sig=int(args['minsig'][0]))
-        else:
-            register_probes(args['brainreg'][0], json_file, min_sig=int(args['minsig'][0]))
+        if not args['brainreg']:
+            raise SystemExit('-brainreg needs a histology stack: -brainreg stack.tiff [probe.ap.meta ...]')
+        min_sig = float(args['minsig'][0] if isinstance(args['minsig'], list) else args['minsig'])
+        notrace = args['notrace'] is not None and str(args['notrace'][0]).lower() not in ('false', '0', 'no')
+        register_probes(args['brainreg'][0], args['brainreg'][1:], notrace=notrace, min_sig=min_sig)
 
     if args['kilosort'] is not None:
         from falknerephys.kilosort4 import run_ks4

@@ -29,6 +29,11 @@ def scene_html(out_dir, min_sig=350, step=2):
     export_scene_html(out_dir, min_sig=float(min_sig), step=int(step))
 
 
+def segment(out_dir, probes, min_sig=350):
+    from falknerephys.probe_tracks import segment_registration
+    segment_registration(out_dir, probes, min_sig=float(min_sig))
+
+
 def view_registration(out_dir, viewer="brainrender", min_sig=350):
     from falknerephys.register import view_registration as view
     view(out_dir, viewer=viewer, min_sig=float(min_sig))
@@ -43,7 +48,7 @@ def _echo(text="", fail=False, sleep=0):  # for tests
 
 
 TASKS = {"kilosort": kilosort, "bombcell": bombcell, "brainreg": brainreg, "scene_html": scene_html,
-         "view_registration": view_registration, "echo": _echo}
+         "segment": segment, "view_registration": view_registration, "echo": _echo}
 
 
 def main(argv=None):
